@@ -50,7 +50,7 @@ test("keygen → sign → verify round trip via CLI", () => {
     const signedPath = join(dir, "signed.json");
     run(["sign", mPath, "--key", keyPath, "--out", signedPath]);
 
-    const v = run(["verify", signedPath, "--json"]);
+    const v = run(["verify", signedPath, "--publisher-key", keyPath, "--json"]);
     const report = JSON.parse(v.out);
     assert.equal(report.ok, true);
     assert.equal(report.keyId, kp.keyId);
@@ -144,7 +144,7 @@ test("sign of a keyless manifest embeds publisher identity and verifies", () => 
     assert.equal(doc.publisher.keyId, key.keyId);
     assert.equal(doc.publisher.publicKey, key.publicKey);
     assert.equal(doc.signature.keyId, key.keyId);
-    assert.equal(run(["verify", signed]).code, 0);
+    assert.equal(run(["verify", signed, "--publisher-key", keyPath]).code, 0);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
@@ -163,7 +163,7 @@ test("sign refuses a manifest whose declared publisher contradicts --key", () =>
 });
 
 // --- Regression: verify trust anchoring --------------------------------------
-// Without an anchor, a valid signature is self-asserted (exit 0, clearly
+// Without an anchor, a valid signature is self-asserted (exit 1, clearly
 // labeled). With an anchor, a stranger's key must fail (exit 1).
 
 test("verify --publisher-key: attacker key does not satisfy the trusted publisher", () => {
@@ -175,9 +175,16 @@ test("verify --publisher-key: attacker key does not satisfy the trusted publishe
     const m = manifestFile(dir, [TOOL_SEARCH]); // keyless → signer embeds its own identity
     const signed = join(dir, "signed-by-attacker.json");
     run(["sign", m, "--key", attacker, "--out", signed]);
-    // unanchored: valid but self-asserted, still exit 0
-    const selfAsserted = runSplit(["verify", signed]);
-    assert.equal(selfAsserted.code, 0);
+    // unanchored: valid but self-asserted, exit 1
+    const selfAsserted = runSplit(["verify", signed], { expectFail: true });
+    assert.equal(selfAsserted.code, 1);
+    const untrusted = JSON.parse(runSplit(["verify", signed, "--json"], { expectFail: true }).out);
+    assert.equal(untrusted.ok, false);
+    assert.equal(untrusted.valid, true);
+    assert.equal(untrusted.trusted, false);
+    assert.doesNotMatch(selfAsserted.out, /VERIFIED/);
+    assert.equal(runSplit(["verify", signed, "--signature-only"]).code, 0);
+    assert.equal(runSplit(["verify", signed, "--signature-only", "--publisher-key", victim], { expectFail: true }).code, 2);
     assert.match(selfAsserted.out, /SELF-ASSERTED/);
     // wrong anchor: cryptographically valid but untrusted → exit 1
     const r = runSplit(["verify", signed, "--publisher-key", victim], { expectFail: true });

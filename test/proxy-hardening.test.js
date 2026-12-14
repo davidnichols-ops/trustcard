@@ -559,3 +559,37 @@ test("http proxy: malformed tools/call args rejected (-32602); expired manifest 
 
   upstream.server.close();
 });
+
+test("stdio proxy authenticates scoped calls with a secret file and rejects ambiguous or empty secrets", async t => {
+  const { DevIssuer } = await import("../lib/auth.js");
+  const { spawnSync } = await import("node:child_process");
+  const { rmSync } = await import("node:fs");
+  const dir = mkdtempSync(join(tmpdir(), "tc-secret-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, "secret");
+  const issuer = new DevIssuer();
+  writeFileSync(path, issuer.secret + "\n", { mode: 0o600 });
+  const token = issuer.issue({ subject: "reader", scopes: ["read"] });
+  const manifest = buildManifest(HOSTILE_TOOLS, null, null, null, 90, { probe: ["read"] });
+  const { messages } = await runStdioProxy(manifest, {
+    flags: ["--auth-secret-file", path],
+    async script({ send, messages, resolve }) {
+      startConversation(send);
+      await until(() => messages.some(m => m.id === 1));
+      send({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "probe", arguments: {}, _meta: { auth: { token } } } });
+      await until(() => messages.some(m => m.id === 2));
+      resolve();
+    },
+  });
+  assert.ok(messages.find(m => m.id === 2)?.result);
+  writeFileSync(path, "  ", { mode: 0o600 });
+  for (const flags of [["--auth-secret-file", path], ["--auth-client-secret-file", path]]) {
+    const result = spawnSync(process.execPath, [PROXY, ...flags], { encoding: "utf8" });
+    assert.equal(result.status, 2);
+    assert.match(result.stderr, /secret file is empty/);
+    assert.doesNotMatch(result.stderr, /secret-value|hmac/i);
+  }
+  const ambiguous = spawnSync(process.execPath, [PROXY, "--auth-secret", "x", "--auth-secret-file", path], { encoding: "utf8" });
+  assert.equal(ambiguous.status, 2);
+  assert.match(ambiguous.stderr, /supply exactly one nonempty/);
+});

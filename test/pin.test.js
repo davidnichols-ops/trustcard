@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { PinStore, PINFILE_SCHEMA } from "../lib/pin.js";
+import { PinStore, PINFILE_SCHEMA, localOrigin } from "../lib/pin.js";
 import { toolsetDigest, serverDigest } from "../lib/identity.js";
 import { TOOL_SEARCH, TOOL_FETCH } from "./helpers.js";
 
@@ -123,10 +123,10 @@ test("legacy name@version pins remain readable and migrate to origin-bound keys"
   try {
     const a = new PinStore(path);
     a.pinServer("s@1", OBS); // legacy key, no origin context (pre-migration shape)
-    // Reading with origin context falls back to the legacy pin (continuity)
+    // An unbound record cannot establish continuity for any specific origin.
     const read = a.getServerPin({ name: "s", version: "1", origin: "npx -y @acme/s" });
-    assert.ok(read);
-    assert.equal(read.toolsetDigest, OBS.toolsetDigest);
+    assert.equal(read, null);
+    assert.equal(a.getServerPin("s@1").toolsetDigest, OBS.toolsetDigest);
     // Re-pinning under origin context migrates the record, preserving history
     a.pinServer({ name: "s", version: "1", origin: "npx -y @acme/s" }, OBS);
     const data = a.list();
@@ -162,4 +162,12 @@ test("pin file has the schema marker", () => {
     const raw = JSON.parse(readFileSync(path, "utf8"));
     assert.equal(raw.schema, PINFILE_SCHEMA);
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("local pins distinguish cwd and argv boundaries without recording raw args", () => {
+  const command = { cmd: "node", args: ["a b"], cwd: "/one" };
+  const origin = localOrigin(command);
+  assert.notEqual(origin, localOrigin({ ...command, args: ["a", "b"] }));
+  assert.notEqual(origin, localOrigin({ ...command, cwd: "/two" }));
+  assert.doesNotMatch(origin, /a b/);
 });

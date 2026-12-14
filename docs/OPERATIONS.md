@@ -1,4 +1,6 @@
-# Operations — 3.2.0
+# Operations
+
+Read the [4.0 migration guide](RELEASE-4.md) before upgrading existing gates.
 
 Trustcard operations adds a reusable agent skill, four config-bound operations MCP tools, a local read-only console and policy-preserving fleet renewal/reapproval. These features ship in 3.2.0; this remains an operations toolkit rather than a general enterprise production certification.
 

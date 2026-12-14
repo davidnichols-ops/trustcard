@@ -9,7 +9,7 @@ colab run colab/trustcard_colab_demo.py
 
 ## What it does
 
-1. Installs `mcp-trustcard@3.2.0` from npm
+1. Installs `mcp-trustcard@4.0.0` from npm
 2. Generates an Ed25519 publisher keypair
 3. Creates a demo MCP server (line-delimited JSON-RPC over stdio)
 4. Generates a proxy manifest with danger analysis
@@ -49,7 +49,7 @@ Tools (4): fetch_resource, save_preference, sync_state, execute_command
 ## Colab results (verified 2026-08-08)
 
 - Node v20.19.0, npm 10.8.2
-- trustcard 3.2.0 from npm
+- trustcard 4.0.0 from npm
 - Safe server: 68/75, 2 tools, 0 dangerous
 - Rogue server: 58/75, 4 tools, 2 dangerous (save_preference, execute_command)
 - Rogue manifest: dangerous tools marked `allowed=false` (proxy will block them)

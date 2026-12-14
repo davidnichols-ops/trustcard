@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Operations MCP: config selected by owner at startup; tool inputs cannot
 // choose executables, file paths, URLs or arbitrary configurations.
+import { TRUSTCARD_VERSION } from "../lib/version.js";
 import { createInterface } from 'node:readline';
 import { listGated, renewServer, reapproveServer } from '../lib/fleet.js';
 import { fleetSnapshot } from '../lib/console.js';
@@ -20,7 +21,7 @@ const tools = [
 async function handle(msg) {
   if (!msg || msg.jsonrpc !== '2.0' || typeof msg.method !== 'string' || Array.isArray(msg)) throw Object.assign(new Error('invalid request'), { code: -32600 });
   if (msg.id == null) return undefined;
-  if (msg.method === 'initialize') return { protocolVersion: '2025-06-18', capabilities: { tools: { listChanged: false } }, serverInfo: { name: 'trustcard-operations', version: '3.2.0' } };
+  if (msg.method === 'initialize') return { protocolVersion: '2025-06-18', capabilities: { tools: { listChanged: false } }, serverInfo: { name: 'trustcard-operations', version: TRUSTCARD_VERSION } };
   if (msg.method === 'ping') return {};
   if (msg.method === 'tools/list') return { tools };
   if (msg.method !== 'tools/call') throw Object.assign(new Error('method not found'), { code: -32601 });

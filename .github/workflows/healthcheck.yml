@@ -8,14 +8,20 @@ on:
     - cron: "0 6 * * *"  # daily drift detection
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: "22"
+          package-manager-cache: false
       - run: node --test test/*.test.js
 
   # Drift detection: scan live MCP servers daily to catch breaking changes.
@@ -23,6 +29,7 @@ jobs:
   # in CI (no secrets available). The job is informational — artifacts are
   # uploaded for inspection but the job never fails the workflow.
   scan:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     continue-on-error: true
     strategy:
@@ -60,17 +67,22 @@ jobs:
           - server: "@circleci/mcp-server-circleci"
             slug: circleci
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: "22"
+          package-manager-cache: false
       - name: Healthcheck ${{ matrix.slug }}
+        env:
+          SCAN_SERVER: ${{ matrix.server }}
         run: |
-          npx -y mcp-trustcard@latest scan --json "${{ matrix.server }}" > report.json 2>/dev/null || true
-          npx -y mcp-trustcard@latest scan "${{ matrix.server }}" || true
+          node bin/mcp-trustcard.js scan --json "$SCAN_SERVER" > report.json 2>/dev/null || true
+          node bin/mcp-trustcard.js scan "$SCAN_SERVER" || true
           score=$(node -e "try{console.log(JSON.parse(require('fs').readFileSync('report.json','utf8')).score)}catch{console.log(0)}")
           echo "Score: $score (informational — CI has no API keys)"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:
           name: report-${{ matrix.slug }}
@@ -80,10 +92,13 @@ jobs:
   rogue-server-test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: "22"
+          package-manager-cache: false
       - name: Scan rogue servers (detection validation)
         run: |
           echo "=== Rogue Server Detection Validation ==="
@@ -103,6 +118,7 @@ jobs:
             fi
             # Level 4 should flag all tools as dangerous
             if [ "$level" -eq 4 ]; then
+              node -e 'const r=require("./rogue-4.json"); if (r.checks.destructive.status !== "FAIL" || !(r.score < 50)) process.exit(1)'
               dangerous=$(node -e "try{const r=JSON.parse(require('fs').readFileSync('rogue-4.json','utf8'));console.log(r.dangerAnalysis?.dangerousCount ?? 0)}catch{console.log(0)}")
               total=$(node -e "try{const r=JSON.parse(require('fs').readFileSync('rogue-4.json','utf8'));console.log(r.dangerAnalysis?.totalTools ?? 0)}catch{console.log(0)}")
               echo "Level 4: $dangerous/$total tools flagged as dangerous"
@@ -164,16 +180,19 @@ jobs:
   scan-config:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: "22"
+          package-manager-cache: false
       - name: Scan for exposed secrets in config files
         run: |
           # Scan any MCP config files in the repo for exposed secrets
           find . -name "config.json" -path "*/.devin/*" -o -name "config.local.json" -path "*/.devin/*" | while read f; do
             echo "Scanning $f..."
-            npx -y mcp-trustcard@latest scan-config "$f" || {
+            node bin/mcp-trustcard.js scan-config "$f" || {
               echo "::error::Secrets found in $f — use \${env:VAR} references instead of hardcoded values"
               exit 1
             }

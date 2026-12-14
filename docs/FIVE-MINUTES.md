@@ -57,7 +57,7 @@ mcp-trustcard manifest @modelcontextprotocol/server-filesystem \
 mcp-trustcard sign server-manifest.json --key my-key.json --out server-signed.json
 
 # Verify it
-mcp-trustcard verify server-signed.json
+mcp-trustcard verify server-signed.json --publisher-key my-key.json
 
 # Pin it (TOFU — trust on first use)
 mcp-trustcard pin @modelcontextprotocol/server-filesystem

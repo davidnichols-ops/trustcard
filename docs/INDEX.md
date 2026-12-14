@@ -5,6 +5,8 @@ its purpose and audience.
 
 ## Start here
 
+For upgrades, see [4.0 migration and release checks](RELEASE-4.md).
+
 | Document | Why read it |
 |---|---|
 | [`README.md`](../README.md) | High-level overview, quickstart, CLI commands, and what trustcard does not claim. |

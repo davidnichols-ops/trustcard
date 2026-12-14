@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-  <a href="#development"><img src="https://img.shields.io/badge/tests-passing-brightgreen" alt="tests"></a>
+  <a href="#development"><img src="https://github.com/davidnichols-ops/trustcard/actions/workflows/healthcheck.yml/badge.svg" alt="tests"></a>
   <a href="docs/SPEC.md"><img src="https://img.shields.io/badge/manifest-trustcard.dev%2Fmanifest%401-blue" alt="manifest"></a>
 </p>
 
@@ -102,7 +102,7 @@ The identity is based on the fields that affect what an agent can do or believe.
 
 ### 2. Provenance
 
-Publishers can sign complete capability manifests with Ed25519.
+Publishers can sign complete capability manifests with Ed25519. Verify the key against an independent source before attributing a manifest to a publisher. See the [4.0 migration and release guide](docs/RELEASE-4.md).
 
 ```text
 server:    "I serve this toolset."
@@ -170,16 +170,24 @@ It catches:
 
 The acceptance test is intentionally strong: **static verification can accept a server while behavioral verification fails it, for the same unchanged contract.**
 
+## Optional companions
+
+TrustCard Airlock filters LLM streams and enforces MCP tool policies. TrustCard Control gives operators a local view of agent routes, trust status and runtime policies. Both are installed separately. The npm package runs independently and includes its own `trustcard-ops` MCP server.
+
 ## Quickstart
 
+These examples target 4.0. Before upgrading, read the [migration guide](docs/RELEASE-4.md). Bare `verify` now exits 1 without a publisher anchor. For automation, CLI JSON `ok` follows the exit verdict, `valid` covers integrity and freshness, and `trusted` also requires a matching publisher key.
+
+Use Node.js 18 or later. To try this branch before npm publication, run `node bin/mcp-trustcard.js --help` from the checkout. After publication, install the 4.x CLI with the commands below.
+
 ```bash
-npm install -g mcp-trustcard
+npm install -g mcp-trustcard@4
 ```
 
 Or use it without installation:
 
 ```bash
-npx mcp-trustcard <command>
+npx --yes --package=mcp-trustcard@4 mcp-trustcard --help
 ```
 
 ### Inspect a capability
@@ -209,7 +217,7 @@ mcp-trustcard diff old.json new.json --verbose
 mcp-trustcard keygen --out publisher.key.json
 
 mcp-trustcard manifest \
-  your-server \
+  @modelcontextprotocol/server-memory \
   --key publisher.key.json \
   --out manifest.json
 
@@ -217,9 +225,14 @@ mcp-trustcard sign \
   manifest.json \
   --key publisher.key.json \
   --out signed.json
+
+# Local round trip. Distribute only the public key or fingerprint to verifiers.
+mcp-trustcard verify signed.json --publisher-key publisher.key.json
 ```
 
 ### Verify behavior against a reference
+
+**Run untrusted servers in a disposable VM with restricted networking and no credentials.** The behavior command starts the configured program and invokes tools with your user permissions. A manifest can itself specify a command.
 
 ```bash
 # Build a manifest from a live probe
@@ -227,11 +240,11 @@ mcp-trustcard manifest @modelcontextprotocol/server-memory --out manifest.json
 
 # Capture a reference behavior report
 mcp-trustcard behavior manifest.json --server @modelcontextprotocol/server-memory \
-  --json --out reference.json
+  --json > reference.json
 
 # Later, verify the same or a different build/region
 mcp-trustcard behavior manifest.json --server @modelcontextprotocol/server-memory \
-  --json --out target.json
+  --json > target.json
 
 # Compare two reports directly
 mcp-trustcard behavior diff reference.json target.json
@@ -246,7 +259,7 @@ mcp-trustcard behavior diff reference.json target.json
 | `manifest <spec>` | Build an unsigned crypto manifest from a live probe |
 | `keygen` | Generate a publisher Ed25519 keypair |
 | `sign <manifest.json>` | Sign a manifest |
-| `verify <signed.json>` | Verify signature, digests, and optional live binding |
+| `verify <signed.json>` | Require an independent `--publisher-key` or reviewed `--pins` keyring. Use `--signature-only` for integrity alone. |
 | `diff <old.json> <new.json>` | Classify changes (BREAKING/PERMISSION/ANNOTATION_DOWNGRADE/NON_BREAKING/SYNTACTIC) |
 | `pin <spec>` / `unpin <key>` / `pins` | TOFU pin-store management |
 | `gen-manifest <spec> --save-manifest <file>` | Build a proxy-enforcement manifest |
@@ -266,46 +279,27 @@ Use `--help` on any subcommand for options.
 
 ## Use it as middleware
 
-trustcard can sit between an MCP client and server.
+This example assumes your application supplies the server command, arguments and an independently approved toolset digest. A session can make guarded calls after the observed contract matches that digest.
 
 ```js
-import { TrustSession } from "mcp-trustcard/lib/session.js";
-import { TrustStore } from "mcp-trustcard/lib/trust.js";
-import { Guard } from "mcp-trustcard/lib/guard.js";
-import { wrapClient } from "mcp-trustcard/lib/middleware.js";
+import { PROTOCOL_VERSIONS } from "mcp-trustcard/lib/client";
+import { TrustSession } from "mcp-trustcard/lib/session";
+import { TrustStore } from "mcp-trustcard/lib/trust";
+import { Guard } from "mcp-trustcard/lib/guard";
 
-const trust = new TrustStore({ policy: { requireSignature: true } });
-const guard = new Guard({
-  mode: "enforce",
-  policy: { allowDestructive: false }
-});
-
-const session = new TrustSession({
-  cmd,
-  args,
-  env,
-  trust,
-  guard,
-  protocolVersions
-});
-
-await session.connect();
-
-trust.pin(
-  session.serverId,
-  session.observation
-);
-
-const secure = wrapClient(rawMcpClient, {
-  guard,
-  session,
-  strictArgs: true
-});
-
-await secure.request("tools/call", {
-  name: "search",
-  arguments: { query: "x" }
-});
+export async function search(cmd, args, approvedDigest, query) {
+  const trust = new TrustStore();
+  const guard = new Guard({ mode: "enforce", policy: { allowDestructive: false } });
+  const session = new TrustSession({ cmd, args, trust, guard, protocolVersions: PROTOCOL_VERSIONS });
+  try {
+    const observation = await session.connect();
+    if (session.bindingOk === false || observation.toolsetDigest !== approvedDigest) throw new Error("Unexpected toolset");
+    trust.pin(session.serverId, observation);
+    return await session.call("search", { query }, { strict: true });
+  } finally {
+    await session.close();
+  }
+}
 ```
 
 A call can be denied when:
@@ -351,6 +345,8 @@ mcp-trustcard scan --threshold 70 <server>
 | Secret exposure | 10 | Does it expose secret-shaped material? |
 | Protocol version | 10 | Does it negotiate a supported protocol? |
 | Latency / failure rate | 5 | Does it respond reliably? |
+
+One high-confidence dangerous tool or more than 30% flagged tools causes a destructive FAIL. The scanner caps the total at 49% of available points, rounded down. JSON retains `rawScore` and `scoreCap` for these failures.
 
 A score is useful for CI, discovery, regression detection, and ecosystem visibility. **A score is not a trust decision.** A server scoring `95` can still be the wrong capability for a particular agent[...] 
 
@@ -427,14 +423,17 @@ The proxy can enforce per-agent authorization using OAuth 2.1 token scopes:
 mcp-trustcard gen-manifest \
   --save-manifest my-server.json \
   --require-scopes delete_file=write:files \
-  --require-scopes *=read:files \
+  --require-scopes "*=read:files" \
   -- uv run my-server mcp serve
 
 # 2. Issue a dev-mode token (for local development)
 # Secrets go via TRUSTCARD_AUTH_SECRET or --secret-file <path|->;
-# --secret <hex> works but exposes the key in the process list.
-export TRUSTCARD_AUTH_SECRET="my-shared-secret"
-TOKEN=$(mcp-trustcard auth-issue \
+# The CLI rejects --secret because argv leaks through history and process listings.
+# Use a private temporary file and remove it when the shell exits.
+secret_file=$(mktemp)
+trap 'rm -f "$secret_file"' EXIT
+openssl rand -hex 32 > "$secret_file"
+TOKEN=$(mcp-trustcard auth-issue --secret-file "$secret_file" \
   --subject agent-readonly \
   --scopes read:files \
   --quiet)
@@ -442,18 +441,18 @@ TOKEN=$(mcp-trustcard auth-issue \
 # 3. Start the proxy with auth enforcement
 MCP_AUTH_TOKEN="$TOKEN" mcp-proxy \
   --manifest my-server.json \
-  --auth-secret-file <(echo "$TRUSTCARD_AUTH_SECRET") \
+  --auth-secret-file "$secret_file" \
   -- uv run my-server mcp serve
 ```
 
-For external OAuth 2.1 providers (Auth0, Okta, Keycloak, GitHub):
+For providers that support RFC 7662 token introspection, set `CLIENT_SECRET_FILE` to a protected file containing the client secret.
 
 ```bash
 mcp-proxy \
   --manifest my-server.json \
   --auth-introspect https://your-idp/oauth/introspect \
-  --auth-client-id $CLIENT_ID \
-  --auth-client-secret $CLIENT_SECRET \
+  --auth-client-id "$CLIENT_ID" \
+  --auth-client-secret-file "$CLIENT_SECRET_FILE" \
   -- npx -y @modelcontextprotocol/server-github
 ```
 
@@ -612,4 +611,4 @@ MIT
 
 ## Operations
 
-Version 3.2.0 adds a reusable MCP governance skill, config-bound operations MCP, fleet renewal/reapproval and a local tool-access console. See [operations and deployment limits](docs/OPERATIONS.md).
+Version 3.2.0 introduced a reusable MCP governance skill, config-bound operations MCP, fleet renewal/reapproval and a local tool-access console. See [operations and deployment limits](docs/OPERATIONS.md).
