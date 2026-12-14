@@ -25,7 +25,7 @@ The background watcher checks every six hours by default. It renews unchanged fu
 
 - New enforcement manifests capture full semantic contract digests plus separately hashed declared scopes; v1 protocol identity bytes remain unchanged.
 - Renewal refuses changed contracts, legacy manifests without full digests, and signature-bearing input. Publisher manifests use the separate provenance API.
-- Explicit reapproval and legacy proxy auto-update preserve existing denials and scope requirements. Unchanged overrides migrate; changed overrides are dropped. New tools can be allowed by reapproval/auto-update after analysis: these modes are not unchanged-contract renewal.
+- Explicit reapproval and legacy proxy auto-update preserve existing denials and scope requirements. Unchanged overrides migrate; changed overrides are dropped. New tools can be allowed by reapproval/auto-update after analysis: these modes are not unchanged-contract renewal. Auto-update only appends newly observed tools; existing entries keep their approved contract, so a drifted tool stays blocked until explicit reapproval.
 - Proxy tools/list filtering now excludes denied and observed-drifted tools. Calls to tools observed as drifted are denied. This is discovery-dependent drift protection; it does not prove implementation identity or eliminate TOCTOU.
 - HTTP gate binds `127.0.0.1` by default. Explicit `--host` is available for separately secured deployments. A configured HMAC secret alone still permits unscoped tools without a token.
 - HTTP successful-call receipts bind the full authorization-policy digest and approved capability digest (when available), captured at the authorization decision rather than after a later policy update.

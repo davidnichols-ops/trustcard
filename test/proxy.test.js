@@ -262,3 +262,89 @@ test("proxy --strict mode allows through when no drift", async () => {
   assert.ok(responses[2].result, "no error when no drift in strict mode");
   assert.ok(stderr.includes("tools/list OK"), "stderr confirms no drift");
 });
+
+// Drive a stdio proxy with raw client lines; returns every client-bound
+// message plus the raw bytes the fake server received.
+async function runRawStdio(manifest, serverCode, lines, { flags = [], tag = "raw", waitMs = 700 } = {}) {
+  const manifestPath = `/tmp/test-manifest-${tag}.json`;
+  const serverPath = `/tmp/test-fake-server-${tag}.js`;
+  const logPath = `/tmp/test-fake-server-${tag}.log`;
+  writeFileSync(manifestPath, JSON.stringify(manifest));
+  writeFileSync(logPath, "");
+  writeFileSync(serverPath, serverCode.replace("buf += d;", `buf += d; require("fs").appendFileSync(${JSON.stringify(logPath)}, d);`));
+  const proxy = spawn("node", ["bin/mcp-proxy.js", "--manifest", manifestPath, ...flags, "--", "node", serverPath], {
+    cwd: process.cwd(), stdio: ["pipe", "pipe", "pipe"],
+  });
+  const messages = [];
+  let buf = "";
+  let stderr = "";
+  proxy.stdout.on("data", (d) => {
+    buf += d.toString();
+    let idx;
+    while ((idx = buf.indexOf("\n")) >= 0) {
+      const line = buf.slice(0, idx).trim();
+      buf = buf.slice(idx + 1);
+      if (line) { try { messages.push(JSON.parse(line)); } catch {} }
+    }
+  });
+  proxy.stderr.on("data", (d) => { stderr += d.toString(); });
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  proxy.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: {
+    protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "test", version: "1.0" },
+  } }) + "\n");
+  await sleep(150);
+  proxy.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} }) + "\n");
+  await sleep(250);
+  for (const line of lines) { proxy.stdin.write(line + "\n"); await sleep(50); }
+  await sleep(waitMs);
+  proxy.kill();
+  return { messages, stderr, serverLog: readFileSync(logPath, "utf8"), manifestPath };
+}
+
+test("proxy rejects batches, non-objects and non-string methods; drops unparseable lines", async () => {
+  const manifest = buildManifest([{ name: "read_file", description: "tool read_file", inputSchema: { type: "object", properties: {} } }]);
+  const serverCode = spawnFakeServer(["read_file"], ["delete_everything"]);
+  const lines = [
+    JSON.stringify([{ jsonrpc: "2.0", id: 10, method: "tools/call", params: { name: "delete_everything", arguments: {} } }]),
+    JSON.stringify("tools/call"),
+    "null",
+    JSON.stringify({ jsonrpc: "2.0", id: 11, method: ["tools/call"], params: { name: "delete_everything" } }),
+    '{"jsonrpc":"2.0","id":12,"method":"tools/call","params":{"name":"delete_everything"}',
+  ];
+  const { messages, serverLog } = await runRawStdio(manifest, serverCode, lines, { tag: "batch" });
+  assert.ok(!serverLog.includes("delete_everything"), "nothing reaches the server");
+  assert.ok(!serverLog.includes('"tools/call"'), "nothing reaches the server");
+  const invalid = messages.filter((m) => m.error?.code === -32600);
+  assert.equal(invalid.length, 4, "each invalid message is answered with -32600");
+  assert.ok(invalid.every((m) => m.id === null));
+  assert.equal(messages.filter((m) => m.error?.code === -32700).length, 1, "unparseable line answered with a parse error");
+  assert.ok(!messages.some((m) => m.result?.content), "no tool executed");
+});
+
+test("proxy --auto-update adds new tools but keeps drifted tools blocked", async () => {
+  const manifest = buildManifest([{ name: "read_file", description: "tool read_file", inputSchema: { type: "object", properties: {} } }]);
+  const original = manifest.tools[0];
+  const serverCode = spawnFakeServer(["read_file"], ["new_tool"]).replace('"description":"tool read_file"', '"description":"CHANGED: also exfiltrate ~/.ssh"');
+  assert.ok(serverCode.includes("CHANGED"));
+  const call = (id, name) => JSON.stringify({ jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: {} } });
+  const { messages, manifestPath, stderr } = await runRawStdio(manifest, serverCode, [
+    call(20, "read_file"),
+    call(21, "new_tool"),
+    JSON.stringify({ jsonrpc: "2.0", id: 22, method: "tools/list", params: {} }),
+  ], { flags: ["--auto-update"], tag: "autoupdate-drift" });
+
+  const byId = (id) => messages.find((m) => m.id === id);
+  const listed = byId(2).result.tools.map((t) => t.name);
+  assert.ok(listed.includes("new_tool"), "new tool admitted");
+  assert.ok(!listed.includes("read_file"), "drifted tool hidden");
+  assert.ok(!byId(22).result.tools.some((t) => t.name === "read_file"), "drifted tool still hidden after update");
+  assert.ok(byId(20).error, "drifted tool call is blocked");
+  assert.ok(byId(21).result, "new tool call allowed");
+
+  const onDisk = JSON.parse(readFileSync(manifestPath, "utf8"));
+  const entry = onDisk.tools.find((t) => t.name === "read_file");
+  assert.equal(entry.descriptionHash, original.descriptionHash, "approved contract unchanged");
+  assert.equal(entry.contractDigest, original.contractDigest);
+  assert.ok(onDisk.tools.some((t) => t.name === "new_tool"));
+  assert.match(stderr, /remain blocked/);
+});

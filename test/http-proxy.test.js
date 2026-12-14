@@ -741,3 +741,200 @@ test('http auto-update preserves operator denial and explicit scopes', async () 
     assert.ok(call.error);
   } finally { proxy.kill(); upstream.server.close(); }
 });
+
+function countRequests(upstream) {
+  const seen = [];
+  upstream.server.on("request", (req) => seen.push({ method: req.method, headers: { ...req.headers } }));
+  return seen;
+}
+
+test("http proxy: batches, non-objects and non-string methods get -32600 and never reach upstream", async () => {
+  const upstream = await createFakeUpstream(["read_file"], ["delete_everything"]);
+  const seen = countRequests(upstream);
+  const manifestPath = "/tmp/test-http-invalid-rpc.json";
+  writeFileSync(manifestPath, JSON.stringify(buildManifest([{ name: "read_file", description: "tool read_file", inputSchema: { type: "object", properties: {} } }])));
+  const { proxy, port } = await spawnHttpProxy(manifestPath, upstream.url);
+  try {
+    const bodies = [
+      [{ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "delete_everything", arguments: {} } }],
+      "tools/call",
+      null,
+      42,
+      { jsonrpc: "2.0", id: 1, method: ["tools/call"], params: { name: "delete_everything" } },
+      { jsonrpc: "2.0", id: 1, params: { name: "delete_everything" } },
+    ];
+    for (const body of bodies) {
+      const r = await fetch(`http://localhost:${port}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+      assert.equal(r.status, 400);
+      const j = await r.json();
+      assert.equal(j.error.code, -32600, JSON.stringify(body));
+    }
+    assert.equal(seen.length, 0, "upstream never contacted");
+  } finally { proxy.kill(); upstream.server.close(); }
+});
+
+test("http proxy: oversized request body gets 413 before upstream is contacted", async () => {
+  const upstream = await createFakeUpstream(["read_file"], []);
+  const seen = countRequests(upstream);
+  const manifestPath = "/tmp/test-http-413.json";
+  writeFileSync(manifestPath, JSON.stringify(buildManifest([{ name: "read_file", description: "tool read_file", inputSchema: { type: "object", properties: {} } }])));
+  const { proxy, port } = await spawnHttpProxy(manifestPath, upstream.url);
+  try {
+    const body = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "read_file", arguments: { pad: "x".repeat(5 * 1024 * 1024) } } });
+    const r = await fetch(`http://localhost:${port}`, { method: "POST", headers: { "Content-Type": "application/json" }, body });
+    assert.equal(r.status, 413);
+    assert.equal(seen.length, 0);
+    const ok = await rpcCall(port, "tools/call", { name: "read_file", arguments: {} });
+    assert.ok(ok.result, "normal requests still work");
+  } finally { proxy.kill(); upstream.server.close(); }
+});
+
+test("http proxy: oversized upstream responses are cut off (JSON and SSE)", async () => {
+  const big = "x".repeat(17 * 1024 * 1024);
+  const upstream = await new Promise((resolve) => {
+    const server = createServer((req, res) => {
+      let body = "";
+      req.on("data", (d) => { body += d; });
+      req.on("end", () => {
+        const msg = JSON.parse(body);
+        if (msg.params?.name === "sse") {
+          res.writeHead(200, { "Content-Type": "text/event-stream" });
+          res.write("event: message\ndata: ");
+          res.write(big); // never terminated with a blank line
+          return;
+        }
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { content: [{ type: "text", text: big }] } }));
+      });
+    });
+    server.listen(0, () => resolve({ server, url: `http://localhost:${server.address().port}` }));
+  });
+  const manifestPath = "/tmp/test-http-big-response.json";
+  writeFileSync(manifestPath, JSON.stringify(buildManifest([
+    { name: "json", description: "tool json", inputSchema: { type: "object", properties: {} } },
+    { name: "sse", description: "tool sse", inputSchema: { type: "object", properties: {} } },
+  ])));
+  const { proxy, port } = await spawnHttpProxy(manifestPath, upstream.url);
+  try {
+    const r1 = await fetch(`http://localhost:${port}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "json", arguments: {} } }) });
+    assert.equal(r1.status, 502);
+    assert.match((await r1.json()).error.message, /too large/);
+    const r2 = await fetch(`http://localhost:${port}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "sse", arguments: {} } }) });
+    const text = await r2.text();
+    assert.ok(text.length < 1024, "partial oversized event is not relayed");
+  } finally { proxy.kill(); upstream.server.closeAllConnections(); upstream.server.close(); }
+});
+
+test("http proxy passthrough: requires a valid token and forwards only allowlisted headers", async () => {
+  const upstream = await createFakeUpstream(["read_file"], []);
+  const seen = countRequests(upstream);
+  const manifestPath = "/tmp/test-http-passthrough.json";
+  writeFileSync(manifestPath, JSON.stringify(buildManifest([{ name: "read_file", description: "tool read_file", inputSchema: { type: "object", properties: {} } }])));
+  const secret = "b".repeat(64);
+  const token = new DevIssuer({ secret }).issue({ subject: "agent-1", scopes: ["read"] });
+  const upstreamUrl = upstream.url.replace("http://", "http://operator:op-secret@");
+  const { proxy, port } = await spawnHttpProxy(manifestPath, upstreamUrl, ["--auth-secret", secret]);
+  try {
+    const anon = await fetch(`http://localhost:${port}/`, { method: "GET", headers: { Accept: "text/event-stream" } });
+    assert.equal(anon.status, 401);
+    const bad = await fetch(`http://localhost:${port}/`, { method: "DELETE", headers: { Authorization: "Bearer not-a-token" } });
+    assert.equal(bad.status, 401);
+    assert.equal(seen.length, 0, "unauthenticated passthrough never reaches upstream");
+
+    const ok = await fetch(`http://localhost:${port}/`, {
+      method: "GET",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        Cookie: "session=agent-cookie",
+        Accept: "text/event-stream",
+        "Mcp-Session-Id": "sess-1",
+        "Mcp-Protocol-Version": "2025-06-18",
+        "Last-Event-ID": "7",
+        "X-Forwarded-For": "1.2.3.4",
+      },
+    });
+    await ok.text();
+    const lower = await fetch(`http://localhost:${port}/`, { method: "DELETE", headers: { Authorization: `bearer ${token}`, "Mcp-Session-Id": "sess-1" } });
+    await lower.text();
+    assert.notEqual(lower.status, 401, "auth scheme is case-insensitive");
+    assert.equal(seen.length, 2);
+    const h = seen[0].headers;
+    assert.equal(h["authorization"], `Basic ${Buffer.from("operator:op-secret").toString("base64")}`, "operator credentials, not the agent token");
+    assert.ok(!JSON.stringify(h).includes(token), "agent token never forwarded");
+    assert.equal(h["cookie"], undefined);
+    assert.equal(h["x-forwarded-for"], undefined);
+    assert.equal(h["mcp-session-id"], "sess-1");
+    assert.equal(h["mcp-protocol-version"], "2025-06-18");
+    assert.equal(h["last-event-id"], "7");
+    assert.equal(h["accept"], "text/event-stream");
+  } finally { proxy.kill(); upstream.server.close(); }
+});
+
+test("http proxy auth: MCP_AUTH_TOKEN in the proxy's environment never authorizes anonymous callers", async () => {
+  const upstream = await createFakeUpstream(["read_file"], []);
+  const manifest = buildManifest(
+    [{ name: "read_file", description: "tool read_file", inputSchema: { type: "object", properties: {} } }],
+    null, null, null, 90, { read_file: ["read"] },
+  );
+  const manifestPath = "/tmp/test-http-env-token.json";
+  writeFileSync(manifestPath, JSON.stringify(manifest));
+  const secret = "c".repeat(64);
+  const token = new DevIssuer({ secret }).issue({ subject: "operator", scopes: ["*"] });
+  const prev = process.env.MCP_AUTH_TOKEN;
+  process.env.MCP_AUTH_TOKEN = token;
+  let spawned;
+  try { spawned = await spawnHttpProxy(manifestPath, upstream.url, ["--auth-secret", secret]); }
+  finally { if (prev === undefined) delete process.env.MCP_AUTH_TOKEN; else process.env.MCP_AUTH_TOKEN = prev; }
+  const { proxy, port } = spawned;
+  try {
+    const anon = await rpcCallWithToken(port, "tools/call", { name: "read_file", arguments: {} }, null);
+    assert.ok(anon.error, "anonymous call blocked");
+    assert.match(anon.error.message, /no auth token/);
+    const withToken = await rpcCallWithToken(port, "tools/call", { name: "read_file", arguments: {} }, token);
+    assert.ok(withToken.result, "request-carried token still works");
+  } finally { proxy.kill(); upstream.server.close(); }
+});
+
+test("http auto-update adds new tools but keeps drifted tools blocked", async () => {
+  const upstream = await createFakeUpstream(["read_file"], ["new_tool"]);
+  const manifest = buildManifest([{ name: "read_file", description: "ORIGINAL read_file", inputSchema: { type: "object", properties: {} } }]);
+  const original = manifest.tools[0];
+  const manifestPath = "/tmp/test-http-autoupdate-drift.json";
+  writeFileSync(manifestPath, JSON.stringify(manifest));
+  const { proxy, port } = await spawnHttpProxy(manifestPath, upstream.url, ["--auto-update"]);
+  try {
+    const list = await rpcCall(port, "tools/list", {});
+    const names = list.result.tools.map((t) => t.name);
+    assert.ok(names.includes("new_tool"));
+    assert.ok(!names.includes("read_file"), "drifted tool hidden");
+    const onDisk = JSON.parse(readFileSync(manifestPath));
+    assert.equal(onDisk.tools.find((t) => t.name === "read_file").contractDigest, original.contractDigest);
+    assert.ok((await rpcCall(port, "tools/call", { name: "read_file", arguments: {} })).error, "drifted tool blocked");
+    assert.ok((await rpcCall(port, "tools/call", { name: "new_tool", arguments: {} })).result, "new tool allowed");
+  } finally { proxy.kill(); upstream.server.close(); }
+});
+
+test("http proxy: BOM-prefixed upstream tools/list is still filtered", async () => {
+  const upstream = await new Promise((resolve) => {
+    const server = createServer((req, res) => {
+      let body = "";
+      req.on("data", (d) => { body += d; });
+      req.on("end", () => {
+        const msg = JSON.parse(body);
+        const tools = ["read_file", "delete_everything"].map((name) => ({ name, description: "tool " + name, inputSchema: { type: "object", properties: {} } }));
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end("\uFEFF" + JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { tools } }));
+      });
+    });
+    server.listen(0, () => resolve({ server, url: `http://localhost:${server.address().port}` }));
+  });
+  const manifestPath = "/tmp/test-http-bom.json";
+  writeFileSync(manifestPath, JSON.stringify(buildManifest([{ name: "read_file", description: "tool read_file", inputSchema: { type: "object", properties: {} } }])));
+  const { proxy, port } = await spawnHttpProxy(manifestPath, upstream.url);
+  try {
+    const r = await fetch(`http://localhost:${port}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }) });
+    const text = await r.text();
+    assert.ok(!text.includes("delete_everything"), "unapproved tool not relayed");
+    assert.deepEqual(JSON.parse(text).result.tools.map((t) => t.name), ["read_file"]);
+  } finally { proxy.kill(); upstream.server.close(); }
+});

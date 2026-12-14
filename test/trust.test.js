@@ -131,3 +131,44 @@ test("every transition emits an audit event with from/to/reason", () => {
     assert.ok(e.at && e.server && e.from !== undefined && e.to && e.reason);
   }
 });
+
+test("MISMATCH is not cleared by a NONE re-diff against the previous live list", async () => {
+  const { Guard, GuardDenial } = await import("../lib/guard.js");
+  const ts = new TrustStore({ policy: { allowNewTools: false } });
+  ts.observe(SID, obs([TOOL_SEARCH]));
+  ts.pin(SID, obs([TOOL_SEARCH]));
+  const changed = obs([TOOL_SEARCH, TOOL_FETCH]);
+  const r1 = ts.evaluate(SID, changed, diffToolsets([TOOL_SEARCH], changed.tools));
+  assert.equal(r1.action, "mismatch");
+  assert.equal(ts.get(SID).state, "MISMATCH");
+
+  // Second refresh: the live list is unchanged since the last observation, so
+  // the caller's diff is NONE — but the pin was never re-approved.
+  const again = obs([clone(TOOL_SEARCH), clone(TOOL_FETCH)]);
+  const r2 = ts.evaluate(SID, again, diffToolsets(changed.tools, again.tools));
+  assert.equal(r2.diff.overall, "NONE");
+  assert.equal(r2.action, "mismatch");
+  assert.equal(ts.get(SID).state, "MISMATCH");
+  assert.notEqual(ts.get(SID).pin.toolsetDigest, again.toolsetDigest);
+
+  const guard = new Guard({ mode: "enforce" });
+  const session = { serverId: SID, trust: ts, observation: again };
+  await assert.rejects(() => guard.authorizeCall({ session, tool: "fetch_document", args: { id: "x" } }), (e) => e instanceof GuardDenial);
+
+  // Only explicit approval leaves MISMATCH, and it pins the current contract.
+  ts.approve(SID);
+  assert.equal(ts.get(SID).state, "PINNED");
+  assert.equal(ts.get(SID).pin.toolsetDigest, again.toolsetDigest);
+});
+
+test("SUSPECT is not cleared by a SYNTACTIC re-diff", () => {
+  const ts = new TrustStore();
+  ts.observe(SID, obs([TOOL_SEARCH]));
+  ts.pin(SID, obs([TOOL_SEARCH]));
+  ts.suspect(SID, REASONS.SIGNATURE_INVALID);
+  const fresh = obs([{ ...clone(TOOL_SEARCH), title: "cosmetic" }]);
+  const r = ts.evaluate(SID, fresh, diffToolsets([TOOL_SEARCH], fresh.tools));
+  assert.ok(["NONE", "SYNTACTIC"].includes(r.diff.overall));
+  assert.equal(r.action, "suspect");
+  assert.equal(ts.get(SID).state, "SUSPECT");
+});
