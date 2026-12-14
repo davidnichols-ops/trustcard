@@ -180,3 +180,13 @@ test("bindingConsistency: matching observation is consistent; drift is not", () 
   assert.ok(!bad.consistent);
   assert.ok(bad.problems[0].includes("toolset drift"));
 });
+
+test("provenance defaults to 90 days and rejects invalid signed expiry", () => {
+  const key = generatePublisherKeypair();
+  const m = makeManifest(key);
+  assert.ok(Math.abs(Date.parse(m.expiresAt) - Date.parse(m.issuedAt) - 90 * 86400000) < 1000);
+  const bad = signManifest({ ...m, expiresAt: "invalid" }, key.privateKey);
+  const result = verifyManifest(bad, { trustedKeys: [key.publicKey] });
+  assert.equal(result.trusted, false);
+  assert.ok(result.errors.includes("invalid manifest expiry"));
+});

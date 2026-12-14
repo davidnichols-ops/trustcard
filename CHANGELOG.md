@@ -1,5 +1,21 @@
 # Changelog
 
+## [4.0.0] — Unreleased
+
+### Breaking changes
+
+- Manifest verification requires a trusted publisher key or reviewed publisher pins. Use `--signature-only` for integrity checks without publisher trust. CLI JSON `ok` follows the exit verdict.
+- Supply dev auth secrets through a file, stdin or the environment. The auth CLI rejects `--secret`.
+- Review and re-pin legacy local commands. Pin identity now includes the working directory and argument boundaries. Fingerprinting no longer enrolls publisher keys.
+- Destructive failures cap scanner scores at 49% of available points.
+
+### Security and operations
+
+- Validate registry specs before launching npm commands. Refuse invalid expiry and require Ed25519 for manifest signatures.
+- Harden proxy authorization, request bounds, HTTP credential forwarding, SSE origin checks, argument validation and trust continuity. Auto-update preserves existing approvals when contracts drift.
+- Warn before behavior probes run with the caller's permissions. See the [migration guide](docs/RELEASE-4.md) for rollout and rollback.
+
+
 ## [3.0.3] — 2026-08-11
 
 Bug fix: `observeServer` now accepts and passes `cwd` through to `McpStdioClient`.

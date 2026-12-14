@@ -210,7 +210,7 @@ test("B: inspect nonzero on invalid signed/provenance manifests", async (t) => {
   writeFileSync(p, JSON.stringify(signed));
   const r = run(["inspect", p]);
   assert.equal(r.code, 1);
-  assert.match(r.out, /Verified:\s+NO/);
+  assert.match(r.out, /Signature:\s+INVALID/);
 
   // An unsigned provenance manifest whose digests were corrupted → nonzero
   const bad = buildProv({ serverInfo: { name: "s", version: "1" }, protocolVersion: "2025-06-18", tools: [TOOL_SEARCH], publisher: { keyId: kp.keyId, publicKey: kp.publicKey } });
@@ -233,6 +233,10 @@ test("B: auth secrets come from file or env, not argv", (t) => {
   const dir = tmpdirFor(t);
   const secretFile = join(dir, "secret.txt");
   writeFileSync(secretFile, "0123456789abcdef".repeat(4), { mode: 0o600 });
+
+  const unsafe = run(["auth-issue", "--subject", "agent-7", "--scopes", "read", "--secret", "do-not-echo"]);
+  assert.equal(unsafe.code, 2);
+  assert.doesNotMatch(unsafe.err + unsafe.out, /do-not-echo/);
 
   // --secret-file works
   const issued = run(["auth-issue", "--subject", "agent-7", "--scopes", "read:files", "--secret-file", secretFile, "--quiet"]);
@@ -348,6 +352,7 @@ test("D: behavior CLI surfaces bounded child stderr on handshake failure", (t) =
   writeFileSync(mPath, JSON.stringify({ server: { cmd: process.execPath, args: [failing] } }));
   const r = run(["behavior", mPath, "--timeout", "3000"]);
   assert.equal(r.code, 1);
+  assert.match(r.err, /not an OS sandbox/);
   assert.match(r.err + r.out, /EXPECTED_STDERR_TOKEN_77/);
 });
 
@@ -377,7 +382,7 @@ test("E: high-confidence destructive capability FAILs and sinks the score", asyn
     const r = await runHealthcheck(fixtureCmd("mutable", { FAKE_SERVER_STATE_FILE: stateFile }));
     assert.equal(r.checks.destructive.status, "FAIL", `${r.checks.destructive.detail}`);
     assert.equal(r.checks.destructive.score, 0);
-    assert.ok(r.score < 60, `score ${r.score} should be materially reduced`);
+    assert.ok(r.score < 50 && r.score < r.max / 2, `score ${r.score} should be materially reduced`);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 

@@ -25,7 +25,7 @@ import { MANIFEST_SCHEMA_VERSION, toolsetDigest, serverDigest } from "../lib/ide
 import { buildDescriptor, signDescriptor, verifyDescriptor } from "../lib/descriptor.js";
 import { changeVector } from "../lib/change.js";
 import { diffToolsets, CHANGE_LEVEL } from "../lib/diff.js";
-import { PinStore } from "../lib/pin.js";
+import { PinStore, localOrigin } from "../lib/pin.js";
 import { printFingerprint, printDiff } from "../lib/report.js";
 import { EvidenceStore } from "../lib/evidence-store.js";
 import { EVIDENCE_LAYERS } from "../lib/evidence-predicates.js";
@@ -92,9 +92,9 @@ Identity & provenance:
   mcp-trustcard keygen [--out publisher.key.json]
   mcp-trustcard sign <manifest.json> --key publisher.key.json [--out signed.json]
                         (embeds publisher identity derived from --key; refuses proxy manifests)
-  mcp-trustcard verify <signed.json> [--spec <pkg>] [--publisher-key <key-or-file>] [--pins <path>]
+  mcp-trustcard verify <signed.json> [--spec <pkg>] (--publisher-key <key-or-file> | --pins <path> | --signature-only)
                         (a valid signature alone proves self-asserted provenance;
-                        --publisher-key/--pins anchor the publisher key out-of-band)
+                        --signature-only explicitly skips publisher trust and cannot use --spec)
   mcp-trustcard diff <old.json> <new.json> [--verbose]
 
 Capability descriptor (protocol-neutral):
@@ -124,7 +124,7 @@ Health scorecard (scanner):
   mcp-trustcard inspect <file>                 # inspect a manifest or pin store
   mcp-trustcard auth-issue --subject <id> --scopes <s1,s2> --secret-file <path|->   # issue a dev-mode token
   mcp-trustcard auth-verify <token> --secret-file <path|->   # verify a dev-mode token
-                        (secrets: prefer --secret-file or TRUSTCARD_AUTH_SECRET over --secret argv)
+                        (secrets: use --secret-file or TRUSTCARD_AUTH_SECRET, argv secrets refused)
   mcp-trustcard <spec>                         # shorthand for scan
 
 Evidence substrate (observatory):
@@ -172,6 +172,7 @@ function printHealth(r) {
     console.log(`${labels[key].padEnd(26)} ${badge(chk.status)}  ${dim(chk.detail ?? "")}`);
   }
   console.log(dim("─".repeat(56)));
+  if (r.scoreCap) console.log(dim(`Score capped at ${r.scoreCap} for destructive capabilities (raw ${r.rawScore})`));
   const scoreColor = r.score >= 75 ? green : r.score >= 50 ? yellow : red;
   console.log(`${"Score".padEnd(26)} ${scoreColor(bold(`${r.score}/${r.max}`))}`);
   if (r.tools?.length) console.log(`${dim(`Tools (${r.tools.length}):`)} ${r.tools.slice(0, 8).map((t) => t.name).join(", ")}${r.tools.length > 8 ? "…" : ""}`);
@@ -523,6 +524,7 @@ async function cmdManifest() {
   } else {
     const spec = posSpec;
     if (!spec) { usage(); process.exit(2); }
+    assertNpmSpec(spec);
     obs = await observeServer({ cmd: "npx", args: ["-y", spec], env: injectedEnv });
   }
   if (obs.error) { console.error(red(`probe failed: ${obs.error}`)); process.exit(1); }
@@ -679,26 +681,33 @@ async function cmdVerify() {
   const result = verifyManifest(manifest, { trustedKeys });
   const spec = opt("--spec");
   let binding = null;
-  if (spec && result.ok) {
+  const signatureOnly = flag("--signature-only");
+  if (signatureOnly && (trustedKeys.length || spec)) {
+    console.error("verify: --signature-only cannot be combined with trust anchors or --spec");
+    process.exit(2);
+  }
+  if (spec && result.trusted) {
+    assertNpmSpec(spec);
     const obs = await observeServer({ cmd: "npx", args: ["-y", spec], env: {} });
     binding = obs.error ? { consistent: false, problems: [obs.error] } : bindingConsistency(manifest, obs);
   }
   const anchorSupplied = trustedKeys.length > 0;
+  const accepted = (signatureOnly ? result.ok : result.trusted) && (!binding || binding.consistent);
   if (flag("--json")) {
-    console.log(JSON.stringify({ ...result, binding }, null, 2));
+    console.log(JSON.stringify({ ...result, valid: result.ok, ok: accepted, binding }, null, 2));
   } else {
     console.log("");
     console.log(`${bold("Manifest verification")}: ${manifestPath}`);
     console.log(dim("─".repeat(72)));
-    console.log(`${"Signature + digests".padEnd(26)} ${result.ok ? green("VERIFIED") : red("INVALID")}  ${result.keyId ? dim("key " + result.keyId.slice(0, 20) + "…") : ""}`);
+    console.log(`${"Signature + digests".padEnd(26)} ${result.ok ? green("VALID") : red("INVALID")}  ${result.keyId ? dim("key " + result.keyId.slice(0, 20) + "…") : ""}`);
     for (const e of result.errors) console.log(`${"".padEnd(26)} ${red("✗")} ${dim(e)}`);
     const t = result.trust;
-    if (t?.anchored) {
+    if (result.trusted) {
       console.log(`${"Publisher trust".padEnd(26)} ${green("ANCHORED")}  ${dim(t.detail)}`);
     } else if (anchorSupplied) {
-      console.log(`${"Publisher trust".padEnd(26)} ${red("UNTRUSTED")}  ${dim(t?.detail ?? "")}`);
+      console.log(`${"Publisher trust".padEnd(26)} ${red("UNTRUSTED")}  ${dim(result.ok ? t?.detail ?? "" : "invalid manifest")}`);
     } else {
-      console.log(`${"Publisher trust".padEnd(26)} ${yellow("SELF-ASSERTED")}  ${dim(t?.detail ?? "")}`);
+      console.log(`${"Publisher trust".padEnd(26)} ${yellow("SELF-ASSERTED")}  ${dim(result.ok ? t?.detail ?? "" : "invalid manifest")}`);
     }
     if (binding) {
       console.log(`${"Live binding".padEnd(26)} ${binding.consistent ? green("CONSISTENT") : red("DRIFT")}  ${dim(spec ?? "")}`);
@@ -706,8 +715,7 @@ async function cmdVerify() {
     }
     console.log("");
   }
-  const failed = !result.ok || (anchorSupplied && !result.trust.anchored) || (binding && !binding.consistent);
-  process.exit(failed ? 1 : 0);
+  process.exit(accepted ? 0 : 1);
 }
 
 async function cmdDiff() {
@@ -734,13 +742,14 @@ async function cmdPin() {
   } else {
     const spec = posSpec;
     if (!spec) { usage(); process.exit(2); }
+    assertNpmSpec(spec);
     obs = await observeServer({ cmd: "npx", args: ["-y", spec], env: injectedEnv });
   }
   if (obs.error) { console.error(red(`probe failed: ${obs.error}`)); process.exit(1); }
   // Bind the pin to the route the operator configured (spec or command line),
   // not just the server's self-reported name@version — an impostor can copy a
   // self-report, and two unnamed servers must not collapse into "?@?".
-  const origin = local ? `${local.cmd} ${local.args.join(" ")}`.trim() : String(posSpec);
+  const origin = local ? localOrigin({ ...local, cwd }) : String(posSpec);
   const serverId = { ...(obs.serverInfo ?? {}), origin };
   const key = pins.serverKey(serverId);
   pins.pinServer(serverId, obs);
@@ -781,10 +790,11 @@ async function cmdPins() {
 }
 
 // Read an auth secret without putting it on the command line.
-// Order: --secret-file <path> ("-" = stdin), then --secret <hex> (argv —
-// visible to every local process via `ps`; use only for throwaway dev keys),
-// then TRUSTCARD_AUTH_SECRET.
 async function resolveAuthSecret(cmdName) {
+  if (flag("--secret")) {
+    console.error(`${cmdName}: --secret is unsafe in shell history. Use --secret-file <path|-> or TRUSTCARD_AUTH_SECRET.`);
+    process.exit(2);
+  }
   const file = opt("--secret-file");
   if (file != null) {
     const value = file === "-"
@@ -799,14 +809,9 @@ async function resolveAuthSecret(cmdName) {
     if (!secret) { console.error(`${cmdName}: --secret-file ${file} is empty`); process.exit(2); }
     return secret;
   }
-  const argvSecret = opt("--secret");
-  if (argvSecret) {
-    process.stderr.write(`warn: --secret exposes the key in the process list; prefer --secret-file or TRUSTCARD_AUTH_SECRET\n`);
-    return argvSecret;
-  }
   const envSecret = process.env.TRUSTCARD_AUTH_SECRET;
   if (envSecret) return envSecret;
-  console.error(`${cmdName}: missing secret — use --secret-file <path|-> or set TRUSTCARD_AUTH_SECRET (--secret works but leaks via argv)`);
+  console.error(`${cmdName}: missing secret — use --secret-file <path|-> or set TRUSTCARD_AUTH_SECRET`);
   process.exit(2);
 }
 
@@ -976,7 +981,7 @@ function inspectSignedManifest(m, file) {
   console.log(`  Signed:     ${m.signature ? `yes (${m.signature.algorithm}, keyId=${m.signature.keyId})` : "no"}`);
   console.log(`  Issued:     ${m.issuedAt ?? "?"}`);
   console.log(`  Expires:    ${m.expiresAt ?? "never"}${m.expiresAt && Date.parse(m.expiresAt) < Date.now() ? " (EXPIRED)" : ""}`);
-  console.log(`  Verified:   ${v.ok ? "yes" : "NO"}`);
+  console.log(`  Signature:  ${v.ok ? "valid (self-asserted)" : "INVALID"}`);
   if (!v.ok) {
     console.log(`  Errors:`);
     for (const e of v.errors) console.log(`    - ${e}`);
@@ -1280,6 +1285,7 @@ async function cmdBehavior() {
   let server = manifest.server ?? (manifest.cmd ? manifest : null);
   const serverSpec = opt("--server");
   if (serverSpec) {
+    assertNpmSpec(serverSpec);
     server = { cmd: "npx", args: ["-y", serverSpec] };
   }
   const local = parseLocalCommand(argv.slice(1));
@@ -1292,6 +1298,7 @@ async function cmdBehavior() {
     process.exit(2);
   }
 
+  console.error("WARNING: behavior runs server code and calls tools as your user with filesystem and network access. Use an isolated VM for untrusted code. This is not an OS sandbox.");
   const spawnTimeout = parseInt(opt("--timeout") ?? "30000", 10);
   const callTimeout = Math.min(spawnTimeout, 30000);
   const seed = parseInt(opt("--seed") ?? "0", 10);
@@ -1469,7 +1476,7 @@ async function cmdDescriptorVerify() {
     console.log("");
     console.log(`${bold("Descriptor verification")}: ${descPath}`);
     console.log(dim("─".repeat(72)));
-    console.log(`${"Schema + signature".padEnd(26)} ${result.ok ? green("VERIFIED") : red("INVALID")}`);
+    console.log(`${"Schema + signature".padEnd(26)} ${result.ok ? green("VALID") : red("INVALID")}`);
     for (const e of result.errors) console.log(`${"".padEnd(26)} ${red("✗")} ${dim(e)}`);
     console.log("");
   }

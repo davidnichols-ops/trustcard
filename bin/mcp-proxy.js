@@ -28,6 +28,7 @@
 //                   Use only when you trust the upstream server.
 //
 // Auth:
+//   --auth-secret-file <path> Read the HMAC secret from a protected file.
 //   --auth-secret <hex>      Enable dev-mode token validation with the given HMAC secret.
 //                            Tokens are issued by `mcp-trustcard auth-issue`.
 //   --auth-introspect <url>  Enable OAuth 2.1 token introspection against an external IdP.
@@ -47,7 +48,10 @@ import { redact } from "../lib/redact.js";
 import { validateArgs } from "../lib/guard.js";
 import { DevIssuer, IdpIntrospector, TokenValidator, extractToken, stripAuth } from "../lib/auth.js";
 
-const args = process.argv.slice(2);
+const argv = process.argv.slice(2);
+const dashIdx = argv.indexOf("--");
+// The upstream command has its own option namespace.
+const args = dashIdx < 0 ? argv : argv.slice(0, dashIdx);
 
 // Parse flags
 const strictMode = args.includes("--strict");
@@ -57,8 +61,21 @@ const cwdIdx = args.indexOf("--cwd");
 const cwd = cwdIdx !== -1 && args[cwdIdx + 1] ? args[cwdIdx + 1] : undefined;
 
 // Parse auth flags
-const authSecretIdx = args.indexOf("--auth-secret");
-const authSecret = authSecretIdx !== -1 && args[authSecretIdx + 1] ? args[authSecretIdx + 1] : null;
+function readSecret(flag) {
+  const fileFlag = flag + "-file";
+  const options = args.filter(a => a === flag || a === fileFlag);
+  if (!options.length) return null;
+  const value = args[args.indexOf(options[0]) + 1];
+  if (options.length === 1 && value && !value.startsWith("--")) {
+    try {
+      const secret = options[0] === fileFlag ? readFileSync(value, "utf8").trim() : value;
+      if (secret) return secret;
+    } catch { /* do not log secret material */ }
+  }
+  console.error(`mcp-proxy: supply exactly one nonempty ${flag} or readable ${fileFlag}`);
+  process.exit(2);
+}
+const authSecret = readSecret("--auth-secret");
 
 const authIntrospectIdx = args.indexOf("--auth-introspect");
 const authIntrospectUrl = authIntrospectIdx !== -1 && args[authIntrospectIdx + 1] ? args[authIntrospectIdx + 1] : null;
@@ -66,8 +83,7 @@ const authIntrospectUrl = authIntrospectIdx !== -1 && args[authIntrospectIdx + 1
 const authClientIdIdx = args.indexOf("--auth-client-id");
 const authClientId = authClientIdIdx !== -1 && args[authClientIdIdx + 1] ? args[authClientIdIdx + 1] : null;
 
-const authClientSecretIdx = args.indexOf("--auth-client-secret");
-const authClientSecret = authClientSecretIdx !== -1 && args[authClientSecretIdx + 1] ? args[authClientSecretIdx + 1] : null;
+const authClientSecret = readSecret("--auth-client-secret");
 
 const authTokenEnvIdx = args.indexOf("--auth-token-env");
 const authTokenEnv = authTokenEnvIdx !== -1 && args[authTokenEnvIdx + 1] ? args[authTokenEnvIdx + 1] : "MCP_AUTH_TOKEN";
@@ -99,13 +115,12 @@ if (manifestIdx === -1 || !args[manifestIdx + 1]) {
 const manifestPath = args[manifestIdx + 1];
 
 // Parse -- <server-cmd> [args...]
-const dashIdx = args.indexOf("--");
-if (dashIdx === -1 || !args[dashIdx + 1]) {
+if (dashIdx === -1 || !argv[dashIdx + 1]) {
   console.error("mcp-proxy: expected -- <server-cmd> after manifest");
   process.exit(2);
 }
-const serverCmd = args[dashIdx + 1];
-const serverArgs = args.slice(dashIdx + 2);
+const serverCmd = argv[dashIdx + 1];
+const serverArgs = argv.slice(dashIdx + 2);
 
 // Load manifest — and refuse to run on one that fails structural validation.
 // Manifest integrity is enforced before ANY mode flag (including --allow-all)
@@ -131,8 +146,11 @@ const liveSchemas = new Map();
 //   client <-> proxy <-> server
 // We buffer line-delimited JSON on both sides.
 
+const serverEnv = { ...process.env };
+if (tokenValidator) delete serverEnv[authTokenEnv];
+delete serverEnv.TRUSTCARD_AUTH_SECRET;
 const server = spawn(serverCmd, serverArgs, {
-  env: process.env,
+  env: serverEnv,
   stdio: ["pipe", "pipe", "pipe"],
   cwd: cwd || undefined,
 });
