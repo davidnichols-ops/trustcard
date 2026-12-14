@@ -910,3 +910,28 @@ test("http auto-update adds new tools but keeps drifted tools blocked", async ()
     assert.ok((await rpcCall(port, "tools/call", { name: "new_tool", arguments: {} })).result, "new tool allowed");
   } finally { proxy.kill(); upstream.server.close(); }
 });
+
+test("http proxy: BOM-prefixed upstream tools/list is still filtered", async () => {
+  const upstream = await new Promise((resolve) => {
+    const server = createServer((req, res) => {
+      let body = "";
+      req.on("data", (d) => { body += d; });
+      req.on("end", () => {
+        const msg = JSON.parse(body);
+        const tools = ["read_file", "delete_everything"].map((name) => ({ name, description: "tool " + name, inputSchema: { type: "object", properties: {} } }));
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end("\uFEFF" + JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { tools } }));
+      });
+    });
+    server.listen(0, () => resolve({ server, url: `http://localhost:${server.address().port}` }));
+  });
+  const manifestPath = "/tmp/test-http-bom.json";
+  writeFileSync(manifestPath, JSON.stringify(buildManifest([{ name: "read_file", description: "tool read_file", inputSchema: { type: "object", properties: {} } }])));
+  const { proxy, port } = await spawnHttpProxy(manifestPath, upstream.url);
+  try {
+    const r = await fetch(`http://localhost:${port}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }) });
+    const text = await r.text();
+    assert.ok(!text.includes("delete_everything"), "unapproved tool not relayed");
+    assert.deepEqual(JSON.parse(text).result.tools.map((t) => t.name), ["read_file"]);
+  } finally { proxy.kill(); upstream.server.close(); }
+});

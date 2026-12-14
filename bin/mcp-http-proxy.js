@@ -214,7 +214,8 @@ async function readUpstreamBody(response, limit) {
     }
     chunks.push(value);
   }
-  return Buffer.concat(chunks).toString("utf8");
+  // TextDecoder strips a leading BOM, matching Response.text().
+  return new TextDecoder().decode(Buffer.concat(chunks));
 }
 
 // Only a single JSON-RPC object can pass the tools/call gate. Batch arrays,
