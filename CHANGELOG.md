@@ -1,6 +1,13 @@
 # Changelog
 
-## [4.0.0] — Unreleased
+## [4.0.1] — 2026-12-14
+
+- Help and version requests exit before command execution. In 4.0.0, `keygen --help` generated a keypair and printed the private key.
+- Use `keygen --out publisher.key.json --public-out publisher.public.json` to export a shareable public key. Key generation refuses to overwrite existing files.
+- All four executables support `--help` and `--version`. The stdio proxy explains when it is waiting for a client.
+- The quickstart now uses the bundled server. The tested walkthrough covers pin continuity, a denied proxy call, client configuration and anchored verification.
+
+## [4.0.0] — 2026-12-14
 
 ### Breaking changes
 

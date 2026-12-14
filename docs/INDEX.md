@@ -5,12 +5,12 @@ its purpose and audience.
 
 ## Start here
 
-For upgrades, see [4.0 migration and release checks](RELEASE-4.md).
+Start with the [five-minute walkthrough](FIVE-MINUTES.md). For upgrades, see [4.0 migration and release checks](RELEASE-4.md).
 
 | Document | Why read it |
 |---|---|
 | [`README.md`](../README.md) | High-level overview, quickstart, CLI commands, and what trustcard does not claim. |
-| [`AGENTS.md`](../AGENTS.md) | **Repository knowledge for future Devin sessions:** architecture map, invariants, test commands, and agent-facing conventions. Read this before editing code. |
+| [`AGENTS.md`](../AGENTS.md) | Contributor guide to the architecture map, invariants, test commands, and agent-facing conventions. Read this before editing code. |
 | [`SECURITY-MODEL.md`](SECURITY-MODEL.md) | The guarantees table: what is proven, what is partially mitigated, and what is out of scope. |
 
 ## Normative / protocol
@@ -34,7 +34,7 @@ For upgrades, see [4.0 migration and release checks](RELEASE-4.md).
 
 | Document | Why read it |
 |---|---|
-| [`MIGRATION.md`](MIGRATION.md) | Moving from v0.x → v3, v1 → v3, and v2 → v3. |
+| [`MIGRATION.md`](MIGRATION.md) | Historical migration notes through v3. See [4.x changes](RELEASE-4.md) for current upgrades. |
 | [`KNOWN-LIMITATIONS.md`](KNOWN-LIMITATIONS.md) | Honest residual gaps: probe-bounded behavior, harness vs sandbox, pattern-based detection, evidence locality, rate limits, TOCTOU. |
 
 ## Vision and planning

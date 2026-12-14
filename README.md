@@ -1,7 +1,44 @@
-# trustcard
+# TrustCard
 
-> **Cryptographic trust infrastructure for executable capabilities.**
->
+TrustCard checks what tools an MCP server exposes, detects changes and blocks calls outside your policy. You can also verify who signed a toolset using a publisher key you trust.
+
+## Quickstart
+
+You need Node.js 18+, npm and Bash. This demo runs the bundled example server in a temporary directory. **Discovery starts local servers with your permissions.** An npm server spec can download and execute third-party code. Use a disposable VM without credentials for unfamiliar servers.
+
+```bash
+cd "$(mktemp -d)"
+npm install --ignore-scripts --no-save mcp-trustcard@4.0.1
+export PATH="$PWD/node_modules/.bin:$PATH"
+export EX="$PWD/node_modules/mcp-trustcard/examples/bruce-lee/server.js"
+export TRUSTCARD_PINS="$PWD/demo-pins.json" BRUCE_LEE_LOG_PATH="$PWD/demo-audit.jsonl"
+mcp-trustcard --version
+mcp-trustcard scan -- node "$EX"
+mcp-trustcard pin -- node "$EX"
+mcp-trustcard fingerprint -- node "$EX"
+```
+
+Look for **Pin MATCH**. You just confirmed the server advertises the same tools you recorded. Review a real server before pinning it. The demo keeps pins separate from the usual `~/.config/trustcard/pins.json`. Close the terminal to restore your environment.
+
+**[Continue at step 3 of the five-minute guide](docs/FIVE-MINUTES.md#3-create-a-policy-and-test-the-proxy)** to see a blocked call, generate a client configuration and verify a publisher.
+
+Upgrading from 3.x? Read the [4.x migration guide](docs/RELEASE-4.md) before changing your automation. A valid signature without an independent publisher anchor gives `SELF-ASSERTED` and exit 1. Use `--signature-only` only for integrity checks. In JSON, `valid` covers integrity and freshness, `trusted` requires a matching anchor, and `ok` follows the requested verdict.
+
+## Sign and verify a toolset
+
+In the quickstart directory, play both roles for this exercise. Keep the signing key private. For real publishers, obtain the public key independently through a trusted channel.
+
+```bash
+mcp-trustcard keygen --out publisher.key.json --public-out publisher.public.json
+mcp-trustcard manifest --key publisher.public.json --out manifest.json -- node "$EX"
+mcp-trustcard sign manifest.json --key publisher.key.json --out signed.json
+mcp-trustcard verify signed.json --publisher-key ./publisher.public.json
+```
+
+Expect **ANCHORED**. Key generation requires fresh output paths. Without `--out`, bare `keygen` prints the entire keypair to stdout. Never share `publisher.key.json`.
+
+Use `manifest` for a publisher statement and `gen-manifest` for a local proxy policy. To compare toolsets over time, save two observations with `manifest --out` and pass their paths to `diff`.
+
 <p align="center">
   <img src="https://github.com/user-attachments/assets/40336664-70f6-4df2-9572-5817833a89cb" alt="trust_card" width="140" style="margin-bottom:8px;" />
 </p>
@@ -10,47 +47,6 @@
   <a href="#development"><img src="https://github.com/davidnichols-ops/trustcard/actions/workflows/healthcheck.yml/badge.svg" alt="tests"></a>
   <a href="docs/SPEC.md"><img src="https://img.shields.io/badge/manifest-trustcard.dev%2Fmanifest%401-blue" alt="manifest"></a>
 </p>
-
-> Content-addressed capability identity, signed provenance, trust continuity, call-time enforcement, behavioral verification, and tamper-evident evidence — for MCP servers, and eventually any executable capability consumers.
-
-Agents increasingly call capabilities they did not build, inspect, or previously encounter:
-
-- MCP tools
-- remote APIs
-- plugins
-- packages
-- workflows
-- other agents
-
-The fundamental problem is simple:
-
-> **Before an agent calls a capability, how does it know what it is, who authorized it, whether it has changed, whether the running code honors the contract, and whether this specific call is allowed?[...]
-
-The usual model is:
-
-```text
-discover → connect → call
-```
-
-trustcard adds the missing trust layer:
-
-```text
-discover
-    ↓
-identify
-    ↓
-verify provenance
-    ↓
-compare against trusted state
-    ↓
-evaluate policy
-    ↓
-verify behavior
-    ↓
-record evidence
-    ↓
-allow / warn / block
-```
 
 ## The core primitives
 
@@ -164,7 +160,7 @@ It catches:
 - prompt-injection markers minted in tool output
 - secret canary leakage
 - exfiltration URLs in output or stderr
-- unexpected network/filesystem/process events
+- suspicious strings in captured output and stderr (the harness cannot monitor all network or filesystem activity)
 - schema violations and output-shape drift
 - nondeterministic behavior
 
@@ -173,82 +169,6 @@ The acceptance test is intentionally strong: **static verification can accept a 
 ## Optional companions
 
 TrustCard Airlock filters LLM streams and enforces MCP tool policies. TrustCard Control gives operators a local view of agent routes, trust status and runtime policies. Both are installed separately. The npm package runs independently and includes its own `trustcard-ops` MCP server.
-
-## Quickstart
-
-These examples target 4.0. Before upgrading, read the [migration guide](docs/RELEASE-4.md). Bare `verify` now exits 1 without a publisher anchor. For automation, CLI JSON `ok` follows the exit verdict, `valid` covers integrity and freshness, and `trusted` also requires a matching publisher key.
-
-Use Node.js 18 or later. To try this branch before npm publication, run `node bin/mcp-trustcard.js --help` from the checkout. After publication, install the 4.x CLI with the commands below.
-
-```bash
-npm install -g mcp-trustcard@4
-```
-
-Or use it without installation:
-
-```bash
-npx --yes --package=mcp-trustcard@4 mcp-trustcard --help
-```
-
-### Inspect a capability
-
-```bash
-mcp-trustcard fingerprint @modelcontextprotocol/server-memory
-```
-
-### Pin trust on first use
-
-```bash
-mcp-trustcard pin @modelcontextprotocol/server-memory
-mcp-trustcard pins
-```
-
-Later connections detect and classify drift.
-
-### Compare two capability states
-
-```bash
-mcp-trustcard diff old.json new.json --verbose
-```
-
-### Sign a capability manifest
-
-```bash
-mcp-trustcard keygen --out publisher.key.json
-
-mcp-trustcard manifest \
-  @modelcontextprotocol/server-memory \
-  --key publisher.key.json \
-  --out manifest.json
-
-mcp-trustcard sign \
-  manifest.json \
-  --key publisher.key.json \
-  --out signed.json
-
-# Local round trip. Distribute only the public key or fingerprint to verifiers.
-mcp-trustcard verify signed.json --publisher-key publisher.key.json
-```
-
-### Verify behavior against a reference
-
-**Run untrusted servers in a disposable VM with restricted networking and no credentials.** The behavior command starts the configured program and invokes tools with your user permissions. A manifest can itself specify a command.
-
-```bash
-# Build a manifest from a live probe
-mcp-trustcard manifest @modelcontextprotocol/server-memory --out manifest.json
-
-# Capture a reference behavior report
-mcp-trustcard behavior manifest.json --server @modelcontextprotocol/server-memory \
-  --json > reference.json
-
-# Later, verify the same or a different build/region
-mcp-trustcard behavior manifest.json --server @modelcontextprotocol/server-memory \
-  --json > target.json
-
-# Compare two reports directly
-mcp-trustcard behavior diff reference.json target.json
-```
 
 ## CLI commands
 
@@ -273,13 +193,17 @@ mcp-trustcard behavior diff reference.json target.json
 | `behavior <manifest.json> [--server <spec>]` | Run behavioral probes and emit a report |
 | `behavior <manifest.json> -- <cmd> [args...]` | Run behavioral probes against a local server |
 | `behavior diff <ref.json> <target.json>` | Compare two behavior reports |
-| `evidence query` / `stats` / `verify` / `export` / `contradictions` | Query and audit the local evidence store |
+| `status` / `gate` / `renew` / `reapprove` | Inspect routes, preview proxy configuration and maintain policies |
+| `console` / `watch` | Open the local console or monitor expiry |
+| `scan-config` | Check client configuration for exposed secrets |
+| `trustcard-ops` (separate executable) | Expose operations over MCP for one client configuration |
+| `evidence query` / `history` / `stats` / `verify` / `export` / `contradictions` | Query and audit the local evidence store |
 
-Use `--help` on any subcommand for options.
+Run `mcp-trustcard --help` for the command list or `mcp-trustcard verify --help` for one command. For local discovery, put TrustCard flags before `--` and the server command after it. This works with `scan`, `pin`, `fingerprint`, `manifest`, `gen-manifest` and `behavior`.
 
 ## Use it as middleware
 
-This example assumes your application supplies the server command, arguments and an independently approved toolset digest. A session can make guarded calls after the observed contract matches that digest.
+Review the toolset digest from `fingerprint --json` and save the approved value as `approvedDigest`. This example assumes your application supplies the server command, arguments and an independently approved toolset digest. A session can make guarded calls after the observed contract matches that digest.
 
 ```js
 import { PROTOCOL_VERSIONS } from "mcp-trustcard/lib/client";
@@ -327,8 +251,8 @@ Both questions matter.
 ### Scan a server
 
 ```bash
-mcp-trustcard scan @modelcontextprotocol/server-github
-mcp-trustcard scan @modelcontextprotocol/server-github --json
+mcp-trustcard scan -- node "$EX"
+mcp-trustcard scan --json -- node "$EX"
 mcp-trustcard scan --strict <server>
 mcp-trustcard scan --threshold 70 <server>
 ```
@@ -348,7 +272,7 @@ mcp-trustcard scan --threshold 70 <server>
 
 One high-confidence dangerous tool or more than 30% flagged tools causes a destructive FAIL. The scanner caps the total at 49% of available points, rounded down. JSON retains `rawScore` and `scoreCap` for these failures.
 
-A score is useful for CI, discovery, regression detection, and ecosystem visibility. **A score is not a trust decision.** A server scoring `95` can still be the wrong capability for a particular agent[...] 
+Use scores to prioritize review. A high score alone cannot establish who published a server or whether an agent should call it.
 
 ### Danger detection — three engines
 
@@ -356,7 +280,7 @@ The destructive-capabilities check uses a **three-engine fusion**:
 
 1. **Heuristic engine** — word-boundary regex for destructive verbs and dangerous parameters, with context-aware scoring (`clear` is only destructive when paired with destructive nouns).
 2. **Semantic engine** — TF-IDF vectors over tool names and descriptions compared against a curated dangerous-action corpus.
-3. **Injection engine** — scans descriptions for prompt-injection markers (`<IMPORTANT>`, `[SYSTEM OVERRIDE]`, "ignore previous instructions", sensitive paths, secrecy instructions, base64 blobs, ex[...] 
+3. **Injection engine** — looks for prompt-injection markers such as fake system instructions, requests for secrecy and references to sensitive paths.
 
 Safe tool patterns (`create_directory`, `mkdir`, `sequentialthinking`) are whitelisted unless the injection detector flags the description.
 
@@ -386,7 +310,7 @@ mcp-proxy \
   -- npx -y @modelcontextprotocol/server-memory
 ```
 
-For remote HTTP/SSE servers:
+The stdio proxy waits for a client on stdin. For HTTP/SSE, replace the example URL and `notion.json` with your endpoint and a reviewed policy for that same upstream.
 
 ```bash
 mcp-http-proxy \
@@ -408,7 +332,7 @@ according to policy.
 
 ### Manifest expiration
 
-Manifests carry an `expiresAt` timestamp (default: 90 days). An expired manifest blocks all calls until regenerated, ensuring the danger analysis stays fresh. Override with `--expires-in <days>` or `-[...]`
+Proxy policies expire after 90 days by default. Expired policies block calls. Review the server before renewal or reapproval. Set a different lifetime with `--expires-in <days>` or explicitly disable expiry with `--no-expiry`.
 
 ### Tool overrides
 
@@ -453,7 +377,7 @@ mcp-proxy \
   --auth-introspect https://your-idp/oauth/introspect \
   --auth-client-id "$CLIENT_ID" \
   --auth-client-secret-file "$CLIENT_SECRET_FILE" \
-  -- npx -y @modelcontextprotocol/server-github
+  -- uv run my-server mcp serve
 ```
 
 Scope matching supports wildcards: `*` matches everything, `read:*` matches `read:files`, `read:db`, etc. A call is allowed only if every required scope is satisfied by the token's granted scopes.
@@ -466,17 +390,17 @@ Static trust tells you the contract has not changed. It does not tell you the ru
 
 ```bash
 mcp-trustcard behavior <manifest.json> [--server <spec>] [--json]
-mcp-trustcard behavior <manifest.json> -- <cmd> [args...] [--json]
+mcp-trustcard behavior <manifest.json> [--json] -- <cmd> [args...]
 mcp-trustcard behavior diff reference.json target.json
 ```
 
-Probe categories include valid, boundary, malformed, long strings, unicode, path-like, URL-like, prompt-injection, and secret-canary inputs. Reports include `divergenceClass`, `severity`, `confidence`[...] 
+Probes cover valid, boundary, malformed, Unicode, path-like, URL-like and prompt-injection inputs. Review the divergence class, severity and confidence for each finding.
 
 See [`docs/BEHAVIOR.md`](docs/BEHAVIOR.md) for the full model.
 
 ## Evidence and the observatory
 
-trustcard records verifiable observations in a local evidence store:
+These advanced commands read an existing observatory store. A normal scan does not populate it. The default directory is `data/evidence` under the current working directory. Use `--evidence-dir` to select another store.
 
 ```bash
 mcp-trustcard evidence query --subject <name>
@@ -485,7 +409,7 @@ mcp-trustcard evidence verify
 mcp-trustcard evidence export --json-out evidence.json
 ```
 
-Evidence records are content-addressed, immutable, and forward-compatible. They are the source of truth from which scores and trust decisions are derived. The long-term vision is a peer-to-peer observ[...] 
+Evidence records are immutable and content-addressed. Corrections link to earlier observations.
 
 ## Signed, chained receipts
 
@@ -527,12 +451,12 @@ Agents ────────▶│             │
               Evidence
 ```
 
-For example, build and sign a descriptor for one tool:
+Using the files from **Sign and verify a toolset**, verify one tool independently.
 
 ```bash
-mcp-trustcard descriptor build manifest.json --key publisher.key.json --tool read_file --out desc.json
+mcp-trustcard descriptor build manifest.json --key publisher.public.json --tool query_decisions --out desc.json
 mcp-trustcard descriptor sign desc.json --key publisher.key.json --out signed-desc.json
-mcp-trustcard descriptor verify signed-desc.json
+mcp-trustcard descriptor verify signed-desc.json --publisher-key ./publisher.public.json
 ```
 
 The goal is simple:
@@ -543,7 +467,7 @@ The goal is simple:
 
 For the full guarantees table, see [`docs/SECURITY-MODEL.md`](docs/SECURITY-MODEL.md).
 
-trustcard is not a sandbox. A signed capability can still be malicious. A publisher can sign bad software. A trusted server can have a vulnerability. A receipt can prove what was authorized and observ[...] 
+TrustCard cannot isolate untrusted code. A publisher can sign malicious software. A receipt records a decision and its context, but cannot prove every side effect of a call.
 
 trustcard addresses:
 
@@ -595,20 +519,20 @@ trustcard is implemented with Node.js standard-library primitives, including `no
 
 ```text
 A scanner tells you what a server looked like.
-A signature tells you who authorized a capability.
+An anchored signature links a capability to a trusted key.
 A digest tells you what the capability is.
 A pin tells you whether it changed.
 A policy tells you whether the call is allowed.
-Behavioral verification tells you whether the code honored the contract.
+Behavioral probes test selected cases against the contract.
 Evidence tells you what was observed and when.
 
 trustcard combines all of them.
 ```
 
+## Operations
+
+TrustCard includes a reusable MCP governance skill, config-bound operations MCP, fleet renewal/reapproval and a local tool-access console. See [operations and deployment limits](docs/OPERATIONS.md).
+
 ## License
 
 MIT
-
-## Operations
-
-Version 3.2.0 introduced a reusable MCP governance skill, config-bound operations MCP, fleet renewal/reapproval and a local tool-access console. See [operations and deployment limits](docs/OPERATIONS.md).

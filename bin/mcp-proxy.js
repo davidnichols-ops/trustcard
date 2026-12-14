@@ -40,6 +40,7 @@
 //
 // All other methods pass through untouched. The proxy is client-agnostic:
 // any MCP client that speaks stdio JSON-RPC works without modification.
+import { TRUSTCARD_VERSION } from "../lib/version.js";
 import { spawn } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { addToolsToManifest, diffManifest, checkCall, canonicalJson, assertProxyManifest } from "../lib/manifest.js";
@@ -53,6 +54,14 @@ const argv = process.argv.slice(2);
 const dashIdx = argv.indexOf("--");
 // The upstream command has its own option namespace.
 const args = dashIdx < 0 ? argv : argv.slice(0, dashIdx);
+if (args.includes("--help") || args.includes("-h")) {
+  console.log("Usage: mcp-proxy --manifest <file> [--strict|--auto-update] [--cwd <dir>] [--auth-secret-file <path>] -- <server-cmd> [args...]");
+  process.exit(0);
+}
+if (args.includes("--version") || args.includes("-v")) {
+  console.log(TRUSTCARD_VERSION);
+  process.exit(0);
+}
 
 // Parse flags
 const strictMode = args.includes("--strict");
@@ -578,4 +587,4 @@ const authLabel = tokenValidator
   ? `auth: ${authSecret ? "dev-issuer" : ""}${authIntrospectUrl ? "idp-introspect" : ""}`
   : "auth: off";
 const scopedTools = manifest.tools.filter((t) => t.requiredScopes?.length > 0).length;
-log(`proxy started — mode: ${modeLabel}, ${authLabel}, manifest: ${manifest.tools.length} tools (${scopedTools} scoped), server: ${serverCmd} ${serverArgs.join(" ")}`);
+log(`proxy started — waiting for an MCP client on stdin — mode: ${modeLabel}, ${authLabel}, manifest: ${manifest.tools.length} tools (${scopedTools} scoped), server: ${serverCmd} ${serverArgs.join(" ")}`);

@@ -6,6 +6,14 @@ import { createInterface } from 'node:readline';
 import { listGated, renewServer, reapproveServer } from '../lib/fleet.js';
 import { fleetSnapshot } from '../lib/console.js';
 const argv = process.argv.slice(2);
+if (argv.includes("--help") || argv.includes("-h")) {
+  console.log("Usage: trustcard-ops --config <JSON client config> [--allow-writes]");
+  process.exit(0);
+}
+if (argv.includes("--version") || argv.includes("-v")) {
+  console.log(TRUSTCARD_VERSION);
+  process.exit(0);
+}
 const i = argv.indexOf('--config');
 if (i < 0 || !argv[i+1]) { console.error('trustcard-ops --config <JSON client config> [--allow-writes]'); process.exit(2); }
 const configPath = argv[i+1];

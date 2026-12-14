@@ -1,142 +1,112 @@
-# Trustcard in Five Minutes
+# Your first five minutes with TrustCard
 
-> Install, pin, scan one server, read evidence. No prior knowledge needed.
+Run the bundled audit-log server, check its identity, and watch a proxy refuse an unapproved call. Then verify a signed description of the server. You need Node.js 18+, npm and a Bash shell. Use a fresh terminal for the demo.
 
----
+**Local discovery runs code with your permissions.** An npm server spec can download and start a package. Use a disposable VM without credentials for unfamiliar servers. This exercise uses only the example shipped with TrustCard.
 
-## 1. Install (30 seconds)
+## 1. Install in a temporary directory
 
 ```bash
-npm install -g mcp-trustcard
+cd "$(mktemp -d)"
+npm install --ignore-scripts --no-save mcp-trustcard@4.0.1
 ```
 
-Verify:
+Keep using the same terminal. These settings put the demo tools on your path and keep demo pins and logs separate from your own.
+
 ```bash
-mcp-trustcard --help
+export PATH="$PWD/node_modules/.bin:$PATH"
+export EX="$PWD/node_modules/mcp-trustcard/examples/bruce-lee/server.js"
+export TRUSTCARD_PINS="$PWD/demo-pins.json" BRUCE_LEE_LOG_PATH="$PWD/demo-audit.jsonl"
+mcp-trustcard --version
 ```
 
-## 2. Scan a server (1 minute)
-
-Scan any MCP server to get a health scorecard:
+## 2. Check the server and remember its tools
 
 ```bash
-# Scan an npm package
-mcp-trustcard scan @modelcontextprotocol/server-filesystem
-
-# Scan a local command
-mcp-trustcard scan -- npx -y @modelcontextprotocol/server-filesystem
-
-# Scan a remote server
-mcp-trustcard scan https://api.example.com/mcp
+mcp-trustcard scan -- node "$EX"
+mcp-trustcard pin -- node "$EX"
+mcp-trustcard fingerprint -- node "$EX"
 ```
 
-Output: a scorecard with handshake, tools, security checks, and a trust score.
+Look for **Pin MATCH**. The tool contracts match the first observation at this origin. Only pin a real server after reviewing it. The default pin file is `~/.config/trustcard/pins.json` unless you set `TRUSTCARD_PINS`.
 
-## 3. Record provenance and pin (1 minute)
+A local command skips npm-specific checks, so its score can be out of 75. A FAIL means you should investigate the findings before proceeding. For a stricter CI check, use `mcp-trustcard scan --strict <spec>` with your reviewed package.
 
-trustcard has two different manifest types — they are not interchangeable:
-
-- **Provenance manifest** (`manifest`) — a signed statement of "what this
-  server was at a point in time": tool definitions, protocol, publisher
-  identity, digests. Produced by `mcp-trustcard manifest`, then `sign`.
-- **Proxy-enforcement manifest** (`gen-manifest`) — the allow/deny policy a
-  proxy enforces at call time. Unsigned by design.
-
-Create provenance first:
+## 3. Create a policy and test the proxy
 
 ```bash
-# Generate a publisher keypair (keep the private key private)
-mcp-trustcard keygen --out my-key.json
-
-# Create an UNSIGNED provenance manifest, embedding your public publisher
-# identity (--key embeds identity; it does not sign)
-mcp-trustcard manifest @modelcontextprotocol/server-filesystem \
-  --key my-key.json --out server-manifest.json
-
-# Sign it — the private key signs, producing a verified provenance record
-mcp-trustcard sign server-manifest.json --key my-key.json --out server-signed.json
-
-# Verify it
-mcp-trustcard verify server-signed.json --publisher-key my-key.json
-
-# Pin it (TOFU — trust on first use)
-mcp-trustcard pin @modelcontextprotocol/server-filesystem
-
-# List pins
-mcp-trustcard pins
-```
-
-Provenance manifests expire after 90 days by default (`--expires-in` or
-`--no-expiry`); an expired signed manifest fails `verify`.
-
-## 4. Run a proxy with enforcement (1 minute)
-
-The enforcement proxies consume the **proxy manifest** from `gen-manifest`,
-not the signed provenance manifest:
-
-```bash
-# Generate a proxy manifest (allow/deny policy + contract digests)
-mcp-trustcard gen-manifest @modelcontextprotocol/server-filesystem \
-  --save-manifest policy.json
-
-# stdio server — the proxy sits between your client and the server
-mcp-proxy --manifest policy.json -- npx -y @modelcontextprotocol/server-filesystem
-
-# HTTP server — a local forward proxy enforces the same policy
-mcp-http-proxy --manifest policy.json --upstream https://api.example.com/mcp --port 8080
-```
-
-## 5. Verify the gate (1 minute)
-
-Inspect the exact policy the proxy enforces, then exercise the configured
-route from your MCP client:
-
-```bash
+mcp-trustcard gen-manifest --save-manifest policy.json -- node "$EX"
 mcp-trustcard inspect policy.json
-mcp-trustcard status --config /absolute/path/client-config.json
 ```
 
-`scan` produces a scorecard; it does not write to the evidence store. Evidence
-commands operate on records created explicitly by evidence-producing workflows.
+Review which tools are allowed. The proxy reads this policy and waits for a client on standard input. This short client asks for the tool list, then requests a made-up tool. It stops the proxy on exit.
 
----
-
-## What you have now
-
-- A **health scorecard** for any MCP server
-- A **signed manifest** that cryptographically identifies a server's capabilities
-- A **TOFU pin** that detects if the server changes
-- An **enforcement proxy** that blocks dangerous tools and unauthorized calls
-- A concrete policy you can inspect and verify through the configured route
-
-## Next steps
-
-- `mcp-trustcard diff <old.json> <new.json>` — classify what changed between manifests
-- `mcp-trustcard fingerprint <spec>` — full identity card for a server
-- `mcp-trustcard inspect <file>` — inspect a manifest or pin store
-- `mcp-trustcard scan-config <config.json>` — scan a config file for exposed secrets
-- `mcp-trustcard --strict <spec>` — CI mode, exit 1 on any FAIL
-
-## Architecture (one page)
-
-```mermaid
-graph TD
-    A[Registry Crawl] --> B[Existence Probe]
-    B --> C[Evidence Adapter]
-    C --> D[Evidence Store]
-    D --> E[CLI: query/history/stats/verify]
-    
-    F[Server Spec] --> G[Health Scan]
-    G --> H[Scorecard]
-    
-    F --> I[Provenance Manifest]
-    I --> J[Sign and Verify Publisher]
-    F --> K[Pin TOFU]
-    F --> Q[Proxy Policy Gen]
-    Q --> L[Proxy Enforcement]
-    L --> M[Gate 1: Trust State]
-    L --> N[Gate 2: Invocation Policy]
-    
-    D --> O[Investigation]
-    O --> P[Drift Analysis]
+```bash
+node --input-type=module <<'JS'
+import { McpStdioClient } from "mcp-trustcard/lib/client";
+const client = new McpStdioClient({
+  cmd: process.cwd() + "/node_modules/.bin/mcp-proxy",
+  args: ["--manifest", "policy.json", "--", process.execPath, process.env.EX]
+});
+await client.start();
+try {
+  await client.request("initialize", {
+    protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "demo", version: "1" }
+  });
+  client.notify("notifications/initialized", {});
+  const { tools } = await client.request("tools/list", {});
+  console.log("Visible tools", tools.map(t => t.name));
+  await client.request("tools/call", { name: "unapproved_demo", arguments: {} });
+  throw new Error("Expected a denial");
+} catch (error) {
+  if (error.data?.reason !== "TOOL_NOT_APPROVED") throw error;
+  console.log(error.data.reason, error.message);
+} finally {
+  await client.stop();
+}
+JS
 ```
+
+**TOOL_NOT_APPROVED** means the proxy blocked the request. This tests only the demo route.
+
+## 4. See how a client would connect
+
+Generate a sample client configuration with absolute paths. This leaves your real client untouched.
+
+```bash
+node <<'JS'
+const path = require("node:path");
+const demo = {
+  command: path.resolve("node_modules/.bin/mcp-proxy"),
+  args: ["--manifest", path.resolve("policy.json"), "--", process.execPath, process.env.EX],
+  env: { BRUCE_LEE_LOG_PATH: process.env.BRUCE_LEE_LOG_PATH }
+};
+require("node:fs").writeFileSync("client.json", JSON.stringify({ mcpServers: { demo } }, null, 2));
+JS
+cat client.json
+mcp-trustcard status --config client.json
+```
+
+The inventory should show a gated route. For a real client, use permanent paths and a policy generated for its actual server. Restart the client and test a denial through that route. Inventory alone cannot confirm enforcement.
+
+## 5. Verify a publisher
+
+A publisher signs a description of the toolset. The proxy policy from step 3 stays local. Use new filenames for the keys and keep the private file secret.
+
+```bash
+mcp-trustcard keygen --out publisher.key.json --public-out publisher.public.json
+mcp-trustcard manifest --key publisher.public.json --out manifest.json -- node "$EX"
+mcp-trustcard sign manifest.json --key publisher.key.json --out signed.json
+mcp-trustcard verify signed.json --publisher-key ./publisher.public.json
+```
+
+**ANCHORED** means the signature matched the key you supplied. Here you played both roles. In production, obtain the public key independently through a trusted channel. A self-asserted signature alone exits 1 under normal verification.
+
+To compare a later observation, run these commands after an update.
+
+```bash
+mcp-trustcard manifest --key publisher.public.json --out later.json -- node "$EX"
+mcp-trustcard diff manifest.json later.json
+```
+
+Close the demo terminal to restore your usual environment. Remove the temporary directory when finished, including its demo private key. For ongoing use see [operations](OPERATIONS.md) and [4.x migration](RELEASE-4.md).

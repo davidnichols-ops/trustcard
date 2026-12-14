@@ -60,7 +60,7 @@ function optsAll(name) {
   return out;
 }
 function positional(skip = 1) {
-  const VALUE_FLAGS = new Set(["--interval", "--config", "--url", "--within", "--port", "--manifest", "--out", "--key", "--pins", "--spec", "--json-out", "--batch", "--env-file", "--cwd", "--save-manifest", "--threshold", "--parallel", "--timeout", "--subject", "--predicate", "--since", "--until", "--layer", "--evidence-dir", "--server", "--corpus", "--seed", "--probe", "--tool", "--implementation", "--namespace", "--expires-in", "--claims", "--publisher-name", "--publisher-key", "--scopes", "--secret", "--secret-file", "--auth-secret", "--auth-secret-file", "--allow-tool", "--require-scopes", "--manifest-dir", "--transport", "--header"]);
+  const VALUE_FLAGS = new Set(["--interval", "--config", "--url", "--within", "--port", "--manifest", "--out", "--public-out", "--key", "--pins", "--spec", "--json-out", "--batch", "--env-file", "--cwd", "--save-manifest", "--threshold", "--parallel", "--timeout", "--subject", "--predicate", "--since", "--until", "--layer", "--evidence-dir", "--server", "--corpus", "--seed", "--probe", "--tool", "--implementation", "--namespace", "--expires-in", "--claims", "--publisher-name", "--publisher-key", "--scopes", "--secret", "--secret-file", "--auth-secret", "--auth-secret-file", "--allow-tool", "--require-scopes", "--manifest-dir", "--transport", "--header"]);
   const out = [];
   for (let i = skip; i < argv.length; i++) {
     const a = argv[i];
@@ -71,26 +71,36 @@ function positional(skip = 1) {
   return out;
 }
 
-function usage() {
-  console.log(`mcp-trustcard — cryptographic trust infrastructure for MCP servers
+function usage(command, subcommand) {
+  const help = `mcp-trustcard — cryptographic trust infrastructure for MCP servers
 
-Fleet operations (JSON client configs):
-  mcp-trustcard status --config <file> [--json]
-  mcp-trustcard gate --config <file> [--server <name>] [--port <n>] [--apply] [--json]
-                        (preview by default; --apply writes manifests and
-                        rewrites config entries — HTTP needs mcp-http-proxy running)
-  mcp-trustcard renew --config <file> [--server <name>] [--within <days>] [--dry-run] [--json]
-  mcp-trustcard reapprove --config <file> [--server <name>] [--dry-run] [--json]
-  mcp-trustcard reapprove <manifest.json> --url <endpoint> [--dry-run] [--json]
-  mcp-trustcard console --config <file> [--port <port>]
-  mcp-trustcard watch --config <file> [--within 14] [--interval 21600] [--once]
+Health scorecard (scanner):
+  mcp-trustcard scan [--strict] [--threshold <n>] <spec> [--json]
+  mcp-trustcard scan -- <cmd> [args...]        # scan a local command (non-npm)
+  mcp-trustcard scan --batch servers.json [--json-out results.json] [--parallel n]
+  mcp-trustcard scan-config <config.json>      # scan an MCP config for exposed secrets
+  mcp-trustcard gen-manifest <spec> --save-manifest <file>   # proxy-enforcement manifest
+  mcp-trustcard gen-manifest --save-manifest <file> [--allow-tool <name>...] [--require-scopes <tool>=<s1,s2>] [--expires-in <days>|--no-expiry] -- <cmd> [args...]
+  mcp-trustcard inspect <file>                 # inspect a manifest or pin store
+  mcp-trustcard auth-issue --subject <id> --scopes <s1,s2> --secret-file <path|->   # issue a dev-mode token
+  mcp-trustcard auth-verify <token> --secret-file <path|->   # verify a dev-mode token
+                        (secrets: use --secret-file or TRUSTCARD_AUTH_SECRET, argv secrets refused)
+  mcp-trustcard <spec>                         # shorthand for scan
+
+Continuity (TOFU pinning):
+  mcp-trustcard pin -- <cmd> [args...]
+  mcp-trustcard pin <spec>          # trust-on-first-use
+  mcp-trustcard unpin <serverKey>
+  mcp-trustcard pins [--json]
 
 Identity & provenance:
+  mcp-trustcard fingerprint [--json] -- <cmd> [args...]
   mcp-trustcard fingerprint <spec> [--manifest m.json] [--json]
+  mcp-trustcard manifest [--key pub.key.json] [--out m.json] -- <cmd> [args...]
   mcp-trustcard manifest <spec> [--key pub.key.json] [--expires-in <days>|--no-expiry] [--out m.json]
                         (builds an UNSIGNED provenance manifest; --key embeds the publisher's
                         public identity only — it does NOT sign; use "sign" for that)
-  mcp-trustcard keygen [--out publisher.key.json]
+  mcp-trustcard keygen [--out publisher.key.json [--public-out publisher.public.json]]  # without --out, prints the private key
   mcp-trustcard sign <manifest.json> --key publisher.key.json [--out signed.json]
                         (embeds publisher identity derived from --key; refuses proxy manifests)
   mcp-trustcard verify <signed.json> [--spec <pkg>] (--publisher-key <key-or-file> | --pins <path> | --signature-only)
@@ -106,27 +116,21 @@ Capability descriptor (protocol-neutral):
   mcp-trustcard descriptor pin <desc.json> [--pins path]
 
 Behavioral verification:
+  mcp-trustcard behavior <manifest.json> [--json] -- <cmd> [args...]
   mcp-trustcard behavior <manifest.json> [--server <spec>] [--corpus <dir>] [--json]
                         [--seed <n>] [--timeout <ms>] [--probe <id>] [--verbose]
   mcp-trustcard behavior diff <reference.json> <target.json>
 
-Continuity (TOFU pinning):
-  mcp-trustcard pin <spec>          # trust-on-first-use
-  mcp-trustcard unpin <serverKey>
-  mcp-trustcard pins [--json]
-
-Health scorecard (scanner):
-  mcp-trustcard scan <spec> [--json]
-  mcp-trustcard scan -- <cmd> [args...]        # scan a local command (non-npm)
-  mcp-trustcard scan --batch servers.json [--json-out results.json] [--parallel n]
-  mcp-trustcard scan-config <config.json>      # scan an MCP config for exposed secrets
-  mcp-trustcard gen-manifest <spec> --save-manifest <file>   # proxy-enforcement manifest
-  mcp-trustcard gen-manifest -- <cmd> [args...] --save-manifest <file> [--allow-tool <name>...] [--require-scopes <tool>=<s1,s2>] [--expires-in <days>|--no-expiry]
-  mcp-trustcard inspect <file>                 # inspect a manifest or pin store
-  mcp-trustcard auth-issue --subject <id> --scopes <s1,s2> --secret-file <path|->   # issue a dev-mode token
-  mcp-trustcard auth-verify <token> --secret-file <path|->   # verify a dev-mode token
-                        (secrets: use --secret-file or TRUSTCARD_AUTH_SECRET, argv secrets refused)
-  mcp-trustcard <spec>                         # shorthand for scan
+Fleet operations (JSON client configs):
+  mcp-trustcard status --config <file> [--json]
+  mcp-trustcard gate --config <file> [--server <name>] [--port <n>] [--apply] [--json]
+                        (preview by default; --apply writes manifests and
+                        rewrites config entries — HTTP needs mcp-http-proxy running)
+  mcp-trustcard renew --config <file> [--server <name>] [--within <days>] [--dry-run] [--json]
+  mcp-trustcard reapprove --config <file> [--server <name>] [--dry-run] [--json]
+  mcp-trustcard reapprove <manifest.json> --url <endpoint> [--dry-run] [--json]
+  mcp-trustcard console --config <file> [--port <port>]
+  mcp-trustcard watch --config <file> [--within 14] [--interval 21600] [--once]
 
 Evidence substrate (observatory):
   mcp-trustcard evidence query --subject <name> [--predicate <p>] [--layer <n>] [--json]
@@ -137,7 +141,13 @@ Evidence substrate (observatory):
   mcp-trustcard evidence contradictions --subject <name>
 
 Options: --json  --no-color  --pins <path>  --env-file <f>  --cwd <dir>
-         --strict  --threshold <n>  --parallel <n>  -h/--help`);
+         --strict  --threshold <n>  --parallel <n>  -h/--help  -v/--version`;
+  const lines = help.split("\n");
+  const prefix = "  mcp-trustcard " + command;
+  const matches = (name) => lines.filter(line => line === name || line.startsWith(name + " "));
+  const nested = subcommand ? matches(prefix + " " + subcommand) : [];
+  const selected = nested.length ? nested : matches(prefix);
+  console.log(selected.length ? selected.join("\n") : help);
 }
 
 function loadJson(path) { return JSON.parse(readFileSync(path, "utf8")); }
@@ -565,8 +575,23 @@ async function cmdManifest() {
 }
 
 async function cmdKeygen() {
-  const kp = generatePublisherKeypair();
   const out = opt("--out");
+  const publicOut = opt("--public-out");
+  const seen = new Set();
+  for (let i = 1; i < argv.length; i++) {
+    const name = argv[i];
+    if (name === "--no-color" || name === "--json") continue;
+    const path = argv[++i];
+    if (!["--out", "--public-out"].includes(name) || seen.has(name) || !path || path.startsWith("-")) {
+      throw new Error("keygen expects --out <file> [--public-out <file>]");
+    }
+    seen.add(name);
+  }
+  if (publicOut && !out) throw new Error("--public-out requires --out");
+  if (publicOut && (resolvePath(publicOut) === resolvePath(out) || existsSync(publicOut))) {
+    throw new Error("Choose a new, separate file for --public-out");
+  }
+  const kp = generatePublisherKeypair();
   const doc = {
     schema: "trustcard.dev/publisher-key@1",
     keyId: kp.keyId,
@@ -576,7 +601,12 @@ async function cmdKeygen() {
     warning: "The privateKey field signs manifests. Split this file: publicKey+keyId are publishable; privateKey belongs in a secret store.",
   };
   if (out) {
-    writeFileSync(out, JSON.stringify(doc, null, 2) + "\n", { mode: 0o600 });
+    writeFileSync(out, JSON.stringify(doc, null, 2) + "\n", { mode: 0o600, flag: "wx" });
+    if (publicOut) {
+      const identity = { keyId: kp.keyId, publicKey: kp.publicKey };
+      writeFileSync(publicOut, JSON.stringify(identity, null, 2) + "\n", { flag: "wx" });
+      console.log(`Public key written to ${publicOut}`);
+    }
     console.log(`${green("✓")} publisher key written to ${out}`);
     console.log(`  keyId: ${kp.keyId}`);
   } else {
@@ -1739,7 +1769,10 @@ async function cmdStatus() {
 
 async function main() {
   const cmd = argv[0];
-  if (!cmd || cmd === "-h" || cmd === "--help" || cmd === "help") return usage();
+  const options = argv.includes("--") ? argv.slice(0, argv.indexOf("--")) : argv;
+  if (!cmd || cmd === "help") return usage(argv[1], argv[2]);
+  if (options.includes("-h") || options.includes("--help")) return usage(cmd, argv[1]);
+  if (options.includes("-v") || options.includes("--version")) return console.log(TRUSTCARD_VERSION);
   switch (cmd) {
     case "scan": return cmdScan();
     case "scan-config": return cmdScanConfig();

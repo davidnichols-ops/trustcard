@@ -37,6 +37,7 @@
 //
 // For SSE, the proxy buffers the stream, parses JSON-RPC messages, intercepts
 // tools/list and tools/call responses, and re-emits the SSE stream.
+import { TRUSTCARD_VERSION } from "../lib/version.js";
 import { createServer, request } from "node:http";
 import { readFileSync, writeFileSync, existsSync, mkdirSync, appendFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -51,6 +52,14 @@ import { hashJson } from "../lib/hash.js";
 import { readProtectedFile, readProtectedSecret } from "../lib/secret-file.js";
 
 const args = process.argv.slice(2);
+if (args.includes("--help") || args.includes("-h")) {
+  console.log("Usage: mcp-http-proxy --manifest <file> --upstream <url> [--port <port>] [--strict|--auto-update] [--auth-secret-file <path>] [--receipt-key <file>]");
+  process.exit(0);
+}
+if (args.includes("--version") || args.includes("-v")) {
+  console.log(TRUSTCARD_VERSION);
+  process.exit(0);
+}
 
 // Parse flags
 const strictMode = args.includes("--strict");
