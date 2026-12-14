@@ -177,8 +177,8 @@ const MAX_UPSTREAM_BUFFER_BYTES = 16 * 1024 * 1024;
 const PASSTHROUGH_HEADERS = ["accept", "last-event-id", "mcp-session-id", "mcp-protocol-version"];
 
 function bearerToken(req) {
-  const h = req.headers["authorization"];
-  return typeof h === "string" && h.startsWith("Bearer ") ? h.slice(7) : null;
+  const m = /^Bearer[ \t]+(\S+)[ \t]*$/i.exec(req.headers["authorization"] ?? "");
+  return m ? m[1] : null;
 }
 
 // Read a request body, keeping at most `limit` bytes. Returns null when the

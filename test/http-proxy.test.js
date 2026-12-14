@@ -854,7 +854,10 @@ test("http proxy passthrough: requires a valid token and forwards only allowlist
       },
     });
     await ok.text();
-    assert.equal(seen.length, 1);
+    const lower = await fetch(`http://localhost:${port}/`, { method: "DELETE", headers: { Authorization: `bearer ${token}`, "Mcp-Session-Id": "sess-1" } });
+    await lower.text();
+    assert.notEqual(lower.status, 401, "auth scheme is case-insensitive");
+    assert.equal(seen.length, 2);
     const h = seen[0].headers;
     assert.equal(h["authorization"], `Basic ${Buffer.from("operator:op-secret").toString("base64")}`, "operator credentials, not the agent token");
     assert.ok(!JSON.stringify(h).includes(token), "agent token never forwarded");
