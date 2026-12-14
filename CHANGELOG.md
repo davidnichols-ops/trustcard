@@ -4,9 +4,9 @@
 
 ### Breaking changes
 
-- Manifest verification requires a trusted publisher key or reviewed publisher pins. Use `--signature-only` for integrity checks without publisher trust. CLI JSON `ok` follows the exit verdict.
-- Supply dev auth secrets through a file, stdin or the environment. The auth CLI rejects `--secret`.
-- Review and re-pin legacy local commands. Pin identity now includes the working directory and argument boundaries. Fingerprinting no longer enrolls publisher keys.
+- Manifest and descriptor verification require a trusted publisher key or reviewed publisher pins. Use `--signature-only` for integrity checks without publisher trust. CLI JSON `ok` follows the exit verdict.
+- Supply dev auth secrets through a file, stdin or the environment. The auth CLI rejects `--secret` and `--secret=<value>`. Secret files must be owner-only regular files, not symlinks.
+- Review and re-pin legacy local commands. Pin identity now includes the realpath of the working directory and of path-like commands, plus argument boundaries. Dangling symlinks are rejected. Fingerprinting no longer enrolls publisher keys.
 - Destructive failures cap scanner scores at 49% of available points.
 
 ### Security and operations

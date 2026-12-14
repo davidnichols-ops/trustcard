@@ -21,6 +21,7 @@ jobs:
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: "22"
+          package-manager-cache: false
       - run: node --test test/*.test.js
 
   # Drift detection: scan live MCP servers daily to catch breaking changes.
@@ -72,10 +73,13 @@ jobs:
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: "22"
+          package-manager-cache: false
       - name: Healthcheck ${{ matrix.slug }}
+        env:
+          SCAN_SERVER: ${{ matrix.server }}
         run: |
-          node bin/mcp-trustcard.js scan --json "${{ matrix.server }}" > report.json 2>/dev/null || true
-          node bin/mcp-trustcard.js scan "${{ matrix.server }}" || true
+          node bin/mcp-trustcard.js scan --json "$SCAN_SERVER" > report.json 2>/dev/null || true
+          node bin/mcp-trustcard.js scan "$SCAN_SERVER" || true
           score=$(node -e "try{console.log(JSON.parse(require('fs').readFileSync('report.json','utf8')).score)}catch{console.log(0)}")
           echo "Score: $score (informational — CI has no API keys)"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
@@ -94,6 +98,7 @@ jobs:
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: "22"
+          package-manager-cache: false
       - name: Scan rogue servers (detection validation)
         run: |
           echo "=== Rogue Server Detection Validation ==="
@@ -181,6 +186,7 @@ jobs:
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: "22"
+          package-manager-cache: false
       - name: Scan for exposed secrets in config files
         run: |
           # Scan any MCP config files in the repo for exposed secrets

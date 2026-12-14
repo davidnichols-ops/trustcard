@@ -47,6 +47,7 @@ import { atomicWriteJson } from "../lib/fleet.js";
 import { redact } from "../lib/redact.js";
 import { validateArgs } from "../lib/guard.js";
 import { DevIssuer, IdpIntrospector, TokenValidator, extractToken, stripAuth } from "../lib/auth.js";
+import { readProtectedSecret } from "../lib/secret-file.js";
 
 const argv = process.argv.slice(2);
 const dashIdx = argv.indexOf("--");
@@ -67,10 +68,9 @@ function readSecret(flag) {
   if (!options.length) return null;
   const value = args[args.indexOf(options[0]) + 1];
   if (options.length === 1 && value && !value.startsWith("--")) {
-    try {
-      const secret = options[0] === fileFlag ? readFileSync(value, "utf8").trim() : value;
-      if (secret) return secret;
-    } catch { /* do not log secret material */ }
+    if (options[0] !== fileFlag) return value;
+    try { return readProtectedSecret(value); }
+    catch (e) { console.error(`mcp-proxy: ${e.message}`); process.exit(2); }
   }
   console.error(`mcp-proxy: supply exactly one nonempty ${flag} or readable ${fileFlag}`);
   process.exit(2);

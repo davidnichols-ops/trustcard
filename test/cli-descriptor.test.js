@@ -43,9 +43,17 @@ test("descriptor build / sign / verify / pin round trip via CLI", () => {
     const signed = JSON.parse(readFileSync(signedPath, "utf8"));
     assert.equal(signed.signature.algorithm, "ed25519");
 
-    const v = run(["descriptor", "verify", signedPath, "--json"]);
+    const bare = run(["descriptor", "verify", signedPath, "--json"], { expectFail: true });
+    assert.equal(bare.code, 1);
+    const bareReport = JSON.parse(bare.out);
+    assert.equal(bareReport.valid, true);
+    assert.equal(bareReport.trusted, false);
+    assert.equal(bareReport.ok, false);
+
+    const v = run(["descriptor", "verify", signedPath, "--publisher-key", keyPath, "--json"]);
     const vReport = JSON.parse(v.out);
     assert.equal(vReport.ok, true);
+    assert.equal(vReport.trusted, true);
     assert.equal(vReport.keyId, signed.provenance.keyId);
 
     run(["descriptor", "pin", signedPath, "--pins", pinsPath]);

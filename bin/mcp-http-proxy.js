@@ -48,6 +48,7 @@ import { validateArgs } from "../lib/guard.js";
 import { DevIssuer, TokenValidator, extractRequestToken, stripAuth } from "../lib/auth.js";
 import { SignedReceiptChain, makeReceiptSink, loadReceipts } from "../lib/receipts.js";
 import { hashJson } from "../lib/hash.js";
+import { readProtectedFile, readProtectedSecret } from "../lib/secret-file.js";
 
 const args = process.argv.slice(2);
 
@@ -80,14 +81,26 @@ const port = portIdx !== -1 && args[portIdx + 1] ? parseInt(args[portIdx + 1], 1
 // command line would expose it in process listings).
 const authSecretIdx = args.indexOf("--auth-secret");
 const authSecretFileIdx = args.indexOf("--auth-secret-file");
-let authSecret = authSecretIdx !== -1 && args[authSecretIdx + 1] ? args[authSecretIdx + 1] : null;
-if (!authSecret && authSecretFileIdx !== -1 && args[authSecretFileIdx + 1]) {
-  try {
-    authSecret = readFileSync(args[authSecretFileIdx + 1], "utf8").trim();
-  } catch (e) {
-    console.error(`mcp-http-proxy: failed to read auth secret file: ${e.message}`);
+if (authSecretIdx !== -1 && authSecretFileIdx !== -1) {
+  console.error("mcp-http-proxy: supply exactly one nonempty --auth-secret or readable --auth-secret-file");
+  process.exit(2);
+}
+let authSecret = null;
+if (authSecretIdx !== -1) {
+  const value = args[authSecretIdx + 1];
+  if (!value || value.startsWith("--")) {
+    console.error("mcp-http-proxy: supply exactly one nonempty --auth-secret or readable --auth-secret-file");
     process.exit(2);
   }
+  authSecret = value;
+} else if (authSecretFileIdx !== -1) {
+  const value = args[authSecretFileIdx + 1];
+  if (!value || value.startsWith("--")) {
+    console.error("mcp-http-proxy: supply exactly one nonempty --auth-secret or readable --auth-secret-file");
+    process.exit(2);
+  }
+  try { authSecret = readProtectedSecret(value); }
+  catch (e) { console.error(`mcp-http-proxy: ${e.message}`); process.exit(2); }
 }
 
 // Parse --receipt-key <file>: enables signed, chained receipts.
@@ -113,7 +126,7 @@ let receiptChain = null;
 let receiptSink = null;
 if (receiptKeyPath) {
   try {
-    const keyDoc = JSON.parse(readFileSync(receiptKeyPath, "utf8"));
+    const keyDoc = JSON.parse(readProtectedFile(receiptKeyPath).toString("utf8"));
     if (!keyDoc.privateKey) {
       console.error("mcp-http-proxy: receipt key file missing privateKey field");
       process.exit(2);
@@ -125,7 +138,8 @@ if (receiptKeyPath) {
     receiptSink = makeReceiptSink(receiptFile);
     log(`Receipts enabled: signed chain → ${receiptFile} (keyId: ${receiptChain.keyId})`);
   } catch (e) {
-    console.error(`mcp-http-proxy: failed to load receipt key: ${e.message}`);
+    const message = e instanceof SyntaxError ? "failed to load receipt key" : (e.message || "failed to load receipt key");
+    console.error(`mcp-http-proxy: ${message}`);
     process.exit(2);
   }
 }

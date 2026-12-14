@@ -609,7 +609,7 @@ test("http proxy receipts: signed receipt is emitted on tools/call", async () =>
     keyId: kp.keyId,
     publicKey: kp.publicKey,
     privateKey: kp.privateKey,
-  }));
+  }), { mode: 0o600 });
 
   const receiptDir = "/tmp/test-receipts-dir-" + Date.now();
   const { proxy, port } = await spawnHttpProxy(manifestPath, upstream.url, [
@@ -662,7 +662,7 @@ test("http proxy receipts: chain integrity holds across multiple calls", async (
     keyId: kp.keyId,
     publicKey: kp.publicKey,
     privateKey: kp.privateKey,
-  }));
+  }), { mode: 0o600 });
 
   // Use a unique receipt dir with cleanup to avoid stale receipts from prior runs
   const receiptDir = "/tmp/test-receipts-dir-chain-" + Date.now();
@@ -706,7 +706,7 @@ test("http proxy receipts: health check shows receipts enabled", async () => {
     keyId: kp.keyId,
     publicKey: kp.publicKey,
     privateKey: kp.privateKey,
-  }));
+  }), { mode: 0o600 });
 
   const { proxy, port } = await spawnHttpProxy(manifestPath, upstream.url, [
     `--receipt-key`, keyPath,

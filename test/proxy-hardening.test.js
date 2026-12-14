@@ -582,10 +582,14 @@ test("stdio proxy authenticates scoped calls with a secret file and rejects ambi
     },
   });
   assert.ok(messages.find(m => m.id === 2)?.result);
-  writeFileSync(path, "  ");
-  for (const flags of [["--auth-secret-file", path], ["--auth-secret", "x", "--auth-secret-file", path], ["--auth-client-secret-file", path]]) {
+  writeFileSync(path, "  ", { mode: 0o600 });
+  for (const flags of [["--auth-secret-file", path], ["--auth-client-secret-file", path]]) {
     const result = spawnSync(process.execPath, [PROXY, ...flags], { encoding: "utf8" });
     assert.equal(result.status, 2);
-    assert.match(result.stderr, /supply exactly one nonempty/);
+    assert.match(result.stderr, /secret file is empty/);
+    assert.doesNotMatch(result.stderr, /secret-value|hmac/i);
   }
+  const ambiguous = spawnSync(process.execPath, [PROXY, "--auth-secret", "x", "--auth-secret-file", path], { encoding: "utf8" });
+  assert.equal(ambiguous.status, 2);
+  assert.match(ambiguous.stderr, /supply exactly one nonempty/);
 });

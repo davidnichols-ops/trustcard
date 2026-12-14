@@ -10,6 +10,7 @@ jobs:
   test:
     outputs:
       sha256: ${{ steps.pack.outputs.sha256 }}
+      sbom256: ${{ steps.sbom.outputs.sbom256 }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -18,6 +19,7 @@ jobs:
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: '24'
+          package-manager-cache: false
       - name: Require an exact stable release tag and package identity
         run: |
           node --input-type=commonjs <<'NODE'
@@ -38,22 +40,32 @@ jobs:
           sha256sum *.tgz > SHA256SUMS
           sha512sum *.tgz > SHA512SUMS
           echo "sha256=$(cut -d ' ' -f 1 SHA256SUMS)" >> "$GITHUB_OUTPUT"
+      # zizmor: ignore[adhoc-packages] offline install of the archive packed in this job
       - name: Test a clean install of the archive
         run: |
           npm install --prefix "$RUNNER_TEMP/consumer" --offline --ignore-scripts --no-audit --no-fund ./release/*.tgz
           cd "$RUNNER_TEMP/consumer/node_modules/mcp-trustcard"
           node --test test/*.test.js
       - name: Generate and validate the package SBOM
+        id: sbom
         run: |
           # npm uses the working directory name for the root component.
           mkdir -p "$RUNNER_TEMP/sbom/mcp-trustcard"
           cp package.json package-lock.json "$RUNNER_TEMP/sbom/mcp-trustcard/"
           (cd "$RUNNER_TEMP/sbom/mcp-trustcard" && npm sbom --offline --package-lock-only --sbom-format=cyclonedx) > release/sbom.cdx.json
+          tar -xOf release/*.tgz package/package.json > "$RUNNER_TEMP/packed-package.json"
           node --input-type=commonjs <<'NODE'
-          const pkg = require('./package.json')
-          const root = require('./release/sbom.cdx.json').metadata.component
-          if (root.name !== pkg.name || root.version !== pkg.version) throw new Error('SBOM identity mismatch')
+          const { readFileSync } = require('fs')
+          const packed = JSON.parse(readFileSync(process.env.RUNNER_TEMP + '/packed-package.json', 'utf8'))
+          const root = JSON.parse(readFileSync('release/sbom.cdx.json', 'utf8')).metadata.component
+          if (packed.name !== 'mcp-trustcard' || !/^\d+\.\d+\.\d+$/.test(packed.version)) {
+            throw new Error('packed archive identity is not a stable mcp-trustcard release')
+          }
+          if (root.name !== packed.name || root.version !== packed.version) {
+            throw new Error('SBOM identity does not match the tested archive')
+          }
           NODE
+          echo "sbom256=$(sha256sum release/sbom.cdx.json | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: npm-release
@@ -74,6 +86,7 @@ jobs:
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: '24'
+          package-manager-cache: false
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
           name: npm-release
@@ -81,12 +94,26 @@ jobs:
       - name: Verify tested archive
         env:
           EXPECTED_SHA256: ${{ needs.test.outputs.sha256 }}
+          EXPECTED_SBOM256: ${{ needs.test.outputs.sbom256 }}
         run: |
           cd release
           files=(*.tgz)
           test "${#files[@]}" -eq 1
           test "${files[0]}" = "mcp-trustcard-${GITHUB_REF_NAME#v}.tgz"
+          test -n "$EXPECTED_SHA256"
+          test -n "$EXPECTED_SBOM256"
           test "$(sha256sum "${files[0]}" | cut -d ' ' -f 1)" = "$EXPECTED_SHA256"
+          test "$(sha256sum sbom.cdx.json | cut -d ' ' -f 1)" = "$EXPECTED_SBOM256"
+          tar -xOf "${files[0]}" package/package.json > packed.json
+          node --input-type=commonjs <<'NODE'
+          const { readFileSync } = require('fs')
+          const packed = JSON.parse(readFileSync('packed.json', 'utf8'))
+          const root = JSON.parse(readFileSync('sbom.cdx.json', 'utf8')).metadata.component
+          const version = (process.env.GITHUB_REF_NAME || '').replace(/^v/, '')
+          if (packed.name !== 'mcp-trustcard' || packed.version !== version) throw new Error('archive identity mismatch')
+          if (root.name !== packed.name || root.version !== packed.version) throw new Error('SBOM identity mismatch')
+          NODE
+          rm -f packed.json
       - name: Check npm trusted publishing support
         run: |
           npm --version | node -e 'const [major,minor,patch] = require("fs").readFileSync(0,"utf8").trim().split(".").map(Number); if (!(major > 11 || major === 11 && (minor > 5 || minor === 5 && patch >= 1))) process.exit(1)'

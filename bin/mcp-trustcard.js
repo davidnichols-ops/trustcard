@@ -19,7 +19,8 @@ import { buildManifest as buildProxyManifest, manifestHashStatus } from "../lib/
 import { McpStdioClient, PROTOCOL_VERSIONS } from "../lib/client.js";
 import { fingerprint } from "../lib/fingerprint.js";
 import { observeServer } from "../lib/observe.js";
-import { buildManifest, signManifest, verifyManifest, generatePublisherKeypair, bindingConsistency, isProxyManifest, normalizeTrustedKey, publisherFromSecret } from "../lib/provenance.js";
+import { buildManifest, signManifest, verifyManifest, generatePublisherKeypair, bindingConsistency, isProxyManifest, normalizeTrustedKey, publisherFromSecret, isLiteralTrustAnchor } from "../lib/provenance.js";
+import { readProtectedSecret } from "../lib/secret-file.js";
 import { hashManifestPayload } from "../lib/hash.js";
 import { MANIFEST_SCHEMA_VERSION, toolsetDigest, serverDigest } from "../lib/identity.js";
 import { buildDescriptor, signDescriptor, verifyDescriptor } from "../lib/descriptor.js";
@@ -100,7 +101,7 @@ Identity & provenance:
 Capability descriptor (protocol-neutral):
   mcp-trustcard descriptor build <tool-or-manifest.json> --key pub.key.json [--tool <name>] [--out desc.json]
   mcp-trustcard descriptor sign <desc.json> --key publisher.key.json [--out signed.json]
-  mcp-trustcard descriptor verify <desc.json> [--json]
+  mcp-trustcard descriptor verify <desc.json> (--publisher-key <key-or-file> | --pins <path> | --signature-only) [--json]
   mcp-trustcard descriptor diff <old.json> <new.json> [--json]
   mcp-trustcard descriptor pin <desc.json> [--pins path]
 
@@ -639,30 +640,26 @@ async function cmdSign() {
 // Resolve a --publisher-key value into a trust anchor: an existing JSON file
 // ({keyId, publicKey} — e.g. keygen output or a public-only split), a literal
 // "sha256:..." keyId, or a base64url spki public key.
-function publisherAnchorFrom(value) {
+function publisherAnchorFrom(value, command = "verify") {
   if (!value) return null;
-  if (existsSync(value)) {
-    let doc;
-    try { doc = loadJson(value); } catch (e) { console.error(`verify: cannot read --publisher-key file ${value}: ${e.message}`); process.exit(2); }
-    const anchor = normalizeTrustedKey(doc);
-    if (!anchor) { console.error(`verify: --publisher-key file ${value} contains no keyId or publicKey`); process.exit(2); }
-    return anchor;
+  // Literal key material must win over a same-named file in the working directory.
+  if (isLiteralTrustAnchor(value)) return normalizeTrustedKey(value);
+  if (!existsSync(value)) {
+    console.error(`${command}: --publisher-key file not found`);
+    process.exit(2);
   }
-  return normalizeTrustedKey(value);
+  let doc;
+  try { doc = loadJson(value); } catch { console.error(`${command}: cannot read --publisher-key file`); process.exit(2); }
+  const anchor = normalizeTrustedKey(doc);
+  if (!anchor) { console.error(`${command}: --publisher-key file contains no keyId or publicKey`); process.exit(2); }
+  return anchor;
 }
 
-async function cmdVerify() {
-  const manifestPath = positional(1)[0];
-  if (!manifestPath) { usage(); process.exit(2); }
-  const manifest = loadJson(manifestPath);
-
-  // Out-of-band trust anchors. Cryptographic validity alone proves only that
-  // *someone* signed the manifest; anchoring decides whether that someone is
-  // the publisher you trust.
+function trustAnchors(command) {
   const trustedKeys = [];
   for (const v of optsAll("--publisher-key")) {
-    const a = publisherAnchorFrom(v);
-    if (!a) { console.error(`verify: --publisher-key "${v}" is not a keyId, public key, or key file`); process.exit(2); }
+    const a = publisherAnchorFrom(v, command);
+    if (!a) { console.error(`${command}: --publisher-key is not a keyId, public key, or key file`); process.exit(2); }
     trustedKeys.push(a);
   }
   const pinsPath = opt("--pins");
@@ -673,11 +670,18 @@ async function cmdVerify() {
       if (p?.publicKey) trustedKeys.push({ keyId, publicKey: p.publicKey });
     }
     if (Object.keys(publishers).length === 0) {
-      console.error(`verify: --pins ${pinsPath} contains no publisher pins — nothing to anchor trust to`);
+      console.error(`${command}: --pins contains no publisher pins — nothing to anchor trust to`);
       process.exit(2);
     }
   }
+  return trustedKeys;
+}
 
+async function cmdVerify() {
+  const manifestPath = positional(1)[0];
+  if (!manifestPath) { usage(); process.exit(2); }
+  const manifest = loadJson(manifestPath);
+  const trustedKeys = trustAnchors("verify");
   const result = verifyManifest(manifest, { trustedKeys });
   const spec = opt("--spec");
   let binding = null;
@@ -791,23 +795,25 @@ async function cmdPins() {
 
 // Read an auth secret without putting it on the command line.
 async function resolveAuthSecret(cmdName) {
-  if (flag("--secret")) {
+  if (argv.some((a) => a === "--secret" || a.startsWith("--secret="))) {
     console.error(`${cmdName}: --secret is unsafe in shell history. Use --secret-file <path|-> or TRUSTCARD_AUTH_SECRET.`);
     process.exit(2);
   }
   const file = opt("--secret-file");
   if (file != null) {
-    const value = file === "-"
-      ? await new Promise((resolve, reject) => {
-          const chunks = [];
-          process.stdin.on("data", (c) => chunks.push(c));
-          process.stdin.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
-          process.stdin.on("error", reject);
-        })
-      : readFileSync(file, "utf8");
-    const secret = value.trim();
-    if (!secret) { console.error(`${cmdName}: --secret-file ${file} is empty`); process.exit(2); }
-    return secret;
+    if (file === "-") {
+      const value = await new Promise((resolve, reject) => {
+        const chunks = [];
+        process.stdin.on("data", (c) => chunks.push(c));
+        process.stdin.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
+        process.stdin.on("error", reject);
+      });
+      const secret = value.trim();
+      if (!secret) { console.error(`${cmdName}: --secret-file - is empty`); process.exit(2); }
+      return secret;
+    }
+    try { return readProtectedSecret(file); }
+    catch (e) { console.error(`${cmdName}: ${e.message}`); process.exit(2); }
   }
   const envSecret = process.env.TRUSTCARD_AUTH_SECRET;
   if (envSecret) return envSecret;
@@ -1468,19 +1474,29 @@ async function cmdDescriptorVerify() {
   const descPath = positional(2)[0];
   if (!descPath) { console.error("descriptor verify requires <desc.json>"); process.exit(2); }
   let descriptor;
-  try { descriptor = loadJson(descPath); } catch (e) { console.error(`descriptor verify: ${e.message}`); process.exit(2); }
-  const result = verifyDescriptor(descriptor);
+  try { descriptor = loadJson(descPath); } catch { console.error("descriptor verify: cannot read descriptor"); process.exit(2); }
+  const trustedKeys = trustAnchors("descriptor verify");
+  const signatureOnly = flag("--signature-only");
+  if (signatureOnly && trustedKeys.length) {
+    console.error("descriptor verify: --signature-only cannot be combined with trust anchors");
+    process.exit(2);
+  }
+  const result = verifyDescriptor(descriptor, { trustedKeys });
+  const accepted = signatureOnly ? result.ok : result.trusted;
   if (flag("--json")) {
-    console.log(JSON.stringify(result, null, 2));
+    console.log(JSON.stringify({ ...result, valid: result.ok, ok: accepted }, null, 2));
   } else {
     console.log("");
     console.log(`${bold("Descriptor verification")}: ${descPath}`);
     console.log(dim("─".repeat(72)));
     console.log(`${"Schema + signature".padEnd(26)} ${result.ok ? green("VALID") : red("INVALID")}`);
     for (const e of result.errors) console.log(`${"".padEnd(26)} ${red("✗")} ${dim(e)}`);
+    if (result.trusted) console.log(`${"Publisher trust".padEnd(26)} ${green("ANCHORED")}`);
+    else if (trustedKeys.length) console.log(`${"Publisher trust".padEnd(26)} ${red("UNTRUSTED")}`);
+    else console.log(`${"Publisher trust".padEnd(26)} ${yellow("SELF-ASSERTED")}`);
     console.log("");
   }
-  process.exit(result.ok ? 0 : 1);
+  process.exit(accepted ? 0 : 1);
 }
 
 function descriptorDiffInput(descriptor) {
