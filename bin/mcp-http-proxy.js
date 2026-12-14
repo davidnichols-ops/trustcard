@@ -481,7 +481,7 @@ async function handleRequest(req, res) {
         if (done) break;
         const text = decoder.decode(value, { stream: true });
         sseBuffer += text;
-        if (sseBuffer.length > MAX_UPSTREAM_BUFFER_BYTES) {
+        if (Buffer.byteLength(sseBuffer, "utf8") > MAX_UPSTREAM_BUFFER_BYTES) {
           log(`SSE event exceeds ${MAX_UPSTREAM_BUFFER_BYTES} bytes — closing upstream stream`);
           await reader.cancel().catch(() => {});
           break;
