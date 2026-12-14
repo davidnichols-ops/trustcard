@@ -136,3 +136,30 @@ test("validateArgs: required, types, enum, additionalProperties, nested", () => 
   assert.match(validateArgs(schema, { name: "ab", role: "c" }), /enum/);
   assert.match(validateArgs(schema, { name: "ab", addr: {} }), /missing required/);
 });
+
+test("validateArgs: inherited properties don't satisfy required or declared keys", () => {
+  assert.match(validateArgs({ type: "object", required: ["toString"] }, {}), /missing required "toString"/);
+  assert.match(validateArgs({ type: "object", required: ["__proto__"] }, {}), /missing required "__proto__"/);
+  const closed = { type: "object", properties: {}, additionalProperties: false };
+  assert.match(validateArgs(closed, JSON.parse('{"constructor":1}')), /unexpected property "constructor"/);
+  assert.match(validateArgs(closed, JSON.parse('{"hasOwnProperty":1}')), /unexpected property "hasOwnProperty"/);
+  // Own properties still validate normally.
+  assert.equal(validateArgs({ type: "object", required: ["toString"], properties: { toString: { type: "string" } } }, { toString: "x" }), null);
+});
+
+test("validateArgs: catastrophic schema pattern is bounded in time and fails closed", () => {
+  const schema = { type: "object", properties: { q: { type: "string", pattern: "^(a+)+$" } } };
+  const t0 = Date.now();
+  const err = validateArgs(schema, { q: "a".repeat(40) + "!" });
+  assert.ok(Date.now() - t0 < 2000, `took ${Date.now() - t0}ms`);
+  assert.ok(err, "pathological input is rejected, not accepted");
+  assert.equal(validateArgs(schema, { q: "aaaa" }), null, "matching input still passes");
+  assert.match(validateArgs(schema, { q: "aaab" }), /pattern mismatch/);
+});
+
+test("validateArgs: pattern is not evaluated on unbounded input", () => {
+  const schema = { type: "string", pattern: "^[a-z]+$" };
+  assert.match(validateArgs(schema, "a".repeat(1_000_000)), /pattern not evaluated/);
+  assert.match(validateArgs({ ...schema, maxLength: 8 }, "a".repeat(1_000_000)), /longer than maxLength/);
+  assert.equal(validateArgs(schema, "abc"), null);
+});

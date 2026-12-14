@@ -41,7 +41,7 @@
 // any MCP client that speaks stdio JSON-RPC works without modification.
 import { spawn } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
-import { buildManifest, diffManifest, checkCall, preserveProxyPolicy, canonicalJson, assertProxyManifest } from "../lib/manifest.js";
+import { addToolsToManifest, diffManifest, checkCall, canonicalJson, assertProxyManifest } from "../lib/manifest.js";
 import { atomicWriteJson } from "../lib/fleet.js";
 import { redact } from "../lib/redact.js";
 import { validateArgs } from "../lib/guard.js";
@@ -217,6 +217,13 @@ function explainDenial(check, toolName, manifest) {
 
 // Handle a JSON-RPC message from the CLIENT (client → proxy)
 async function handleClientMessage(msg) {
+  // Only a single JSON-RPC object can be gated. Batch arrays, primitives and
+  // messages with a non-string method would reach the server unchecked.
+  if (!msg || typeof msg !== "object" || Array.isArray(msg) || (msg.method != null && typeof msg.method !== "string")) {
+    log(`DROP: client message is not a single JSON-RPC object${Array.isArray(msg) ? " (batch)" : ""}`);
+    sendToClient({ jsonrpc: "2.0", id: null, error: { code: -32600, message: "mcp-proxy: invalid request — only single JSON-RPC objects are accepted" } });
+    return;
+  }
   // A client message carrying an id but no method is a RESPONSE to a
   // server→client request (sampling/createMessage, roots/list,
   // elicitation/create). Forward it only if we actually relayed that request —
@@ -404,15 +411,17 @@ function handleServerMessage(msg) {
 
       // --auto-update mode: update manifest on disk when new tools appear
       if (autoUpdate && diff.added.length > 0) {
-        const newManifest = preserveProxyPolicy(manifest, buildManifest(liveTools, manifest.serverInfo, manifest.spec));
         try {
+          // Only new tools are added; approved entries (and drifted tools)
+          // keep their approved contract and stay blocked until reapproval.
+          const newManifest = addToolsToManifest(manifest, liveTools, diff.added);
           const original = readFileSync(manifestPath, "utf8");
           if (canonicalJson(JSON.parse(original)) !== canonicalJson(manifest)) throw new Error("manifest changed on disk; reload policy before auto-update");
           atomicWriteJson(manifestPath, newManifest, { expected: original });
           manifest = newManifest;
-          driftedNames.clear();
           approvedNames = new Set(newManifest.tools.map((t) => t.name));
-          log(`AUTO-UPDATE: manifest updated on disk — ${diff.added.length} new tool(s) approved: ${diff.added.join(", ")}`);
+          log(`AUTO-UPDATE: manifest updated on disk — ${diff.added.length} new tool(s) added: ${diff.added.join(", ")}`);
+          if (driftedNames.size > 0) log(`AUTO-UPDATE: ${driftedNames.size} drifted tool(s) remain blocked until explicit reapproval: ${[...driftedNames].join(", ")}`);
           log(`  New hash: ${newManifest.manifestHash}`);
           // Continue through policy filtering even after an automatic update.
         } catch (e) {
@@ -486,15 +495,18 @@ process.stdin.on("data", (data) => {
     const line = clientBuffer.slice(0, idx).trim();
     clientBuffer = clientBuffer.slice(idx + 1);
     if (!line) continue;
+    let msg;
     try {
-      const msg = JSON.parse(line);
-      handleClientMessage(msg).catch((e) => {
-        log(`ERROR handling client message: ${e.message}`);
-      });
+      msg = JSON.parse(line);
     } catch {
-      // Not valid JSON — forward raw to server
-      server.stdin.write(line + "\n");
+      // Not valid JSON — never forward unparsed bytes past the gate.
+      log("DROP: client line is not valid JSON");
+      sendToClient({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "mcp-proxy: parse error" } });
+      continue;
     }
+    handleClientMessage(msg).catch((e) => {
+      log(`ERROR handling client message: ${e.message}`);
+    });
   }
 });
 

@@ -41,11 +41,11 @@ import { createServer, request } from "node:http";
 import { readFileSync, writeFileSync, existsSync, mkdirSync, appendFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { homedir } from "node:os";
-import { buildManifest, diffManifest, checkCall, preserveProxyPolicy, canonicalJson, assertProxyManifest } from "../lib/manifest.js";
+import { addToolsToManifest, diffManifest, checkCall, canonicalJson, assertProxyManifest } from "../lib/manifest.js";
 import { atomicWriteJson } from "../lib/fleet.js";
 import { redact } from "../lib/redact.js";
 import { validateArgs } from "../lib/guard.js";
-import { DevIssuer, TokenValidator, extractToken, stripAuth } from "../lib/auth.js";
+import { DevIssuer, TokenValidator, extractRequestToken, stripAuth } from "../lib/auth.js";
 import { SignedReceiptChain, makeReceiptSink, loadReceipts } from "../lib/receipts.js";
 import { hashJson } from "../lib/hash.js";
 
@@ -166,27 +166,107 @@ function log(msg) {
   process.stderr.write(`[mcp-http-proxy] ${redact(msg)}\n`);
 }
 
+// Size limits: client request bodies are rejected with 413 above
+// MAX_REQUEST_BODY_BYTES; upstream JSON responses and partial SSE events are
+// cut off above MAX_UPSTREAM_BUFFER_BYTES.
+const MAX_REQUEST_BODY_BYTES = 4 * 1024 * 1024;
+const MAX_UPSTREAM_BUFFER_BYTES = 16 * 1024 * 1024;
+
+// Client headers relayed on GET/DELETE passthrough. Everything else —
+// notably Authorization (the agent's proxy token) and Cookie — stays here.
+const PASSTHROUGH_HEADERS = ["accept", "last-event-id", "mcp-session-id", "mcp-protocol-version"];
+
+function bearerToken(req) {
+  const h = req.headers["authorization"];
+  return typeof h === "string" && h.startsWith("Bearer ") ? h.slice(7) : null;
+}
+
+// Read a request body, keeping at most `limit` bytes. Returns null when the
+// body is larger (the rest is drained and discarded, never buffered).
+async function readRequestBody(req, limit) {
+  const chunks = [];
+  let total = 0;
+  for await (const chunk of req) {
+    total += chunk.length;
+    if (total <= limit) chunks.push(chunk);
+  }
+  return total > limit ? null : Buffer.concat(chunks).toString("utf8");
+}
+
+// Read an upstream fetch() body up to `limit` bytes; null when larger.
+async function readUpstreamBody(response, limit) {
+  const declared = Number(response.headers.get("content-length"));
+  if (Number.isFinite(declared) && declared > limit) {
+    await response.body?.cancel().catch(() => {});
+    return null;
+  }
+  if (!response.body) return "";
+  const reader = response.body.getReader();
+  const chunks = [];
+  let total = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > limit) {
+      await reader.cancel().catch(() => {});
+      return null;
+    }
+    chunks.push(value);
+  }
+  return Buffer.concat(chunks).toString("utf8");
+}
+
+// Only a single JSON-RPC object can pass the tools/call gate. Batch arrays,
+// primitives, and non-string methods are invalid; a method-less object is
+// accepted only as a response to a server→client request.
+function isGateableMessage(msg) {
+  if (!msg || typeof msg !== "object" || Array.isArray(msg)) return false;
+  if (typeof msg.method === "string") return true;
+  if (msg.method !== undefined) return false;
+  return msg.id != null && ("result" in msg || "error" in msg);
+}
+
 // Pass through GET (SSE stream) and DELETE (session close) requests to the
 // upstream without interception. These are part of the MCP streamable-http
 // transport and don't carry tool/call or tools/list payloads to inspect.
 // For GET SSE streams, we pipe the response through without buffering.
 async function proxyPassthrough(req, res) {
+  if (tokenValidator) {
+    const rawToken = bearerToken(req);
+    const token = rawToken ? await tokenValidator.validate(rawToken).catch(() => null) : null;
+    if (!token || !token.isValid) {
+      log(`BLOCKED ${req.method} passthrough: ${rawToken ? "invalid auth token" : "no auth token"}`);
+      req.resume();
+      res.writeHead(401, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ error: "unauthorized" }));
+      return;
+    }
+  }
+
+  const headers = {};
+  for (const name of PASSTHROUGH_HEADERS) {
+    if (req.headers[name] != null) headers[name] = req.headers[name];
+  }
+  if (req.method === "DELETE") {
+    if (req.headers["content-type"] != null) headers["content-type"] = req.headers["content-type"];
+    if (req.headers["content-length"] != null) headers["content-length"] = req.headers["content-length"];
+    if (req.headers["transfer-encoding"] != null) headers["transfer-encoding"] = req.headers["transfer-encoding"];
+  }
+  // Operator-configured upstream credentials are added after the client's
+  // allowlisted headers; the JSON-RPC POST defaults don't apply here.
+  const { "Content-Type": _ct, "Accept": _accept, ...operatorHeaders } = upstreamHeaders;
   const opts = {
     hostname: upstream.hostname,
     port: upstream.port,
     path: upstream.pathname + (upstream.search || ""),
     method: req.method,
     headers: {
-      ...upstreamHeaders,
-      ...req.headers,
+      ...headers,
+      ...operatorHeaders,
       Host: upstream.host,
     },
   };
-  // Remove content-type for GET (no body)
-  if (req.method === "GET") {
-    delete opts.headers["Content-Type"];
-    delete opts.headers["Content-Length"];
-  }
 
   const upstreamReq = request(opts, (upstreamRes) => {
     // Forward status and headers
@@ -211,13 +291,31 @@ async function proxyPassthrough(req, res) {
   }
 }
 
+// --auto-update: add only newly observed tools to the manifest. Approved and
+// drifted entries keep their approved contract; drifted tools stay blocked
+// until explicit reapproval.
+function applyAutoUpdate(liveTools, diff) {
+  const newManifest = addToolsToManifest(manifest, liveTools, diff.added);
+  const original = readFileSync(manifestPath, "utf8");
+  if (canonicalJson(JSON.parse(original)) !== canonicalJson(manifest)) throw new Error("manifest changed on disk; reload policy before auto-update");
+  atomicWriteJson(manifestPath, newManifest, { expected: original });
+  manifest = newManifest;
+  approvedNames = new Set(newManifest.tools.map((t) => t.name));
+  log(`AUTO-UPDATE: manifest updated — ${diff.added.length} new tool(s) added`);
+  if (driftedNames.size > 0) log(`AUTO-UPDATE: ${driftedNames.size} drifted tool(s) remain blocked until explicit reapproval: ${[...driftedNames].join(", ")}`);
+}
+
 // Forward a request to the upstream server, collect the response (handling SSE),
 // intercept tools/list and tools/call, and send the response back to the client.
 async function handleRequest(req, res) {
-  // Read request body
-  const chunks = [];
-  for await (const chunk of req) chunks.push(chunk);
-  const bodyStr = Buffer.concat(chunks).toString("utf8");
+  // Read request body (bounded — oversized bodies never reach upstream)
+  const bodyStr = await readRequestBody(req, MAX_REQUEST_BODY_BYTES);
+  if (bodyStr === null) {
+    log(`REJECTED: request body exceeds ${MAX_REQUEST_BODY_BYTES} bytes`);
+    res.writeHead(413, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ error: "request body too large", limit: MAX_REQUEST_BODY_BYTES }));
+    return;
+  }
 
   let rpcMsg;
   try {
@@ -225,6 +323,17 @@ async function handleRequest(req, res) {
   } catch {
     res.writeHead(400, { "Content-Type": "application/json" });
     res.end(JSON.stringify({ error: "invalid JSON" }));
+    return;
+  }
+
+  if (!isGateableMessage(rpcMsg)) {
+    log(`REJECTED: request is not a single JSON-RPC object${Array.isArray(rpcMsg) ? " (batch)" : ""}`);
+    res.writeHead(400, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({
+      jsonrpc: "2.0",
+      id: null,
+      error: { code: -32600, message: "mcp-http-proxy: invalid request — only single JSON-RPC objects are accepted" },
+    }));
     return;
   }
 
@@ -245,14 +354,10 @@ async function handleRequest(req, res) {
 
     // Extract and validate auth token if auth-secret is configured.
     if (tokenValidator) {
-      // Check Authorization: Bearer <token> HTTP header first, then _meta.auth.token
-      const authHeader = req.headers["authorization"];
-      let rawToken = null;
-      if (authHeader && authHeader.startsWith("Bearer ")) {
-        rawToken = authHeader.slice(7);
-      } else {
-        rawToken = extractToken(rpcMsg);
-      }
+      // Check Authorization: Bearer <token> HTTP header first, then
+      // _meta.auth.token. Tokens come only from the request — never from
+      // this process's environment.
+      const rawToken = bearerToken(req) ?? extractRequestToken(rpcMsg);
       if (rawToken) {
         authToken = await tokenValidator.validate(rawToken);
         if (!authToken || !authToken.isValid) {
@@ -361,7 +466,6 @@ async function handleRequest(req, res) {
     const reader = upstreamReq.body.getReader();
     const decoder = new TextDecoder();
     let sseBuffer = "";
-    let collectedData = "";
     const isToolsList = rpcMsg.method === "tools/list" && rpcMsg.id != null;
     // Response-id discipline: this POST opened exactly one pending request
     // (rpcMsg.id). The FIRST upstream response carrying that id consumes it;
@@ -376,7 +480,11 @@ async function handleRequest(req, res) {
         if (done) break;
         const text = decoder.decode(value, { stream: true });
         sseBuffer += text;
-        collectedData += text;
+        if (sseBuffer.length > MAX_UPSTREAM_BUFFER_BYTES) {
+          log(`SSE event exceeds ${MAX_UPSTREAM_BUFFER_BYTES} bytes — closing upstream stream`);
+          await reader.cancel().catch(() => {});
+          break;
+        }
 
         // Process complete SSE events (separated by \n\n, handling CRLF)
         sseBuffer = sseBuffer.replace(/\r\n/g, "\n");
@@ -453,15 +561,8 @@ async function handleRequest(req, res) {
                 }
 
                 if (autoUpdate && diff.added.length > 0) {
-                  const newManifest = preserveProxyPolicy(manifest, buildManifest(liveTools, manifest.serverInfo, manifest.spec));
                   try {
-                    const original = readFileSync(manifestPath, "utf8");
-          if (canonicalJson(JSON.parse(original)) !== canonicalJson(manifest)) throw new Error("manifest changed on disk; reload policy before auto-update");
-          atomicWriteJson(manifestPath, newManifest, { expected: original });
-                    manifest = newManifest;
-                    driftedNames.clear();
-                    approvedNames = new Set(newManifest.tools.map((t) => t.name));
-                    log(`AUTO-UPDATE: manifest updated — ${diff.added.length} new tool(s) approved`);
+                    applyAutoUpdate(liveTools, diff);
                   } catch (e) {
                     log(`AUTO-UPDATE FAILED: ${e.message}`);
                   }
@@ -535,7 +636,17 @@ async function handleRequest(req, res) {
     res.end();
   } else {
     // Regular JSON response
-    const responseText = await upstreamReq.text();
+    const responseText = await readUpstreamBody(upstreamReq, MAX_UPSTREAM_BUFFER_BYTES);
+    if (responseText === null) {
+      log(`upstream response exceeds ${MAX_UPSTREAM_BUFFER_BYTES} bytes — dropped`);
+      res.writeHead(502, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({
+        jsonrpc: "2.0",
+        id: rpcMsg.id ?? null,
+        error: { code: -32603, message: "mcp-http-proxy: upstream response too large" },
+      }));
+      return;
+    }
     let responseMsg;
     try {
       responseMsg = JSON.parse(responseText);
@@ -592,15 +703,8 @@ async function handleRequest(req, res) {
       }
 
       if (autoUpdate && diff.added.length > 0) {
-        const newManifest = preserveProxyPolicy(manifest, buildManifest(liveTools, manifest.serverInfo, manifest.spec));
         try {
-          const original = readFileSync(manifestPath, "utf8");
-          if (canonicalJson(JSON.parse(original)) !== canonicalJson(manifest)) throw new Error("manifest changed on disk; reload policy before auto-update");
-          atomicWriteJson(manifestPath, newManifest, { expected: original });
-          manifest = newManifest;
-                    driftedNames.clear();
-          approvedNames = new Set(newManifest.tools.map((t) => t.name));
-          log(`AUTO-UPDATE: manifest updated — ${diff.added.length} new tool(s) approved`);
+          applyAutoUpdate(liveTools, diff);
         } catch (e) {
           log(`AUTO-UPDATE FAILED: ${e.message}`);
         }
