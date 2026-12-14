@@ -163,3 +163,8 @@ test("validateArgs: pattern is not evaluated on unbounded input", () => {
   assert.match(validateArgs({ ...schema, maxLength: 8 }, "a".repeat(1_000_000)), /longer than maxLength/);
   assert.equal(validateArgs(schema, "abc"), null);
 });
+
+test("validateArgs: patterns keep non-unicode RegExp semantics (surrogate-pair classes)", () => {
+  const schema = { type: "string", pattern: "^[\\uD800-\\uDBFF][\\uDC00-\\uDFFF]$" };
+  assert.equal(validateArgs(schema, "😀"), null);
+});
