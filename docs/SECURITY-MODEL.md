@@ -15,7 +15,7 @@ For the long-term direction, see [ROADMAP-2Y.md](ROADMAP-2Y.md).
 
 | Property | Guaranteed? | Mechanism | Code |
 |---|---|---|---|
-| Detect tool definition drift | **Yes** | Capability digest (SHA-256 of JCS-canonicalized semantic projection). Any change to name, description, inputSchema, outputSchema, or selected semantic annotations alters the digest. | `lib/identity.js` |
+| Detect tool definition drift | **Yes** | Capability digest (SHA-256 of JCS-canonicalized semantic projection). Any change to name, description, inputSchema, outputSchema, or standard semantic annotations (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`, `title`) alters the digest. Custom/vendor annotation keys outside those five fields are not part of the v1 identity projection. | `lib/identity.js` |
 | Detect tool addition/removal | **Yes** | `toolsetDigest` is the sorted hash of all tool digests. Adding or removing a tool changes it. | `lib/identity.js` |
 | Classify change severity | **Yes** | Change levels: NONE < SYNTACTIC < NON_BREAKING < ANNOTATION_DOWNGRADE < PERMISSION_CHANGE < BREAKING. | `lib/diff.js` |
 | Detect implementation replacement | **With comparable implementation evidence** | `changeVector()` across interface/permission/implementation/provenance axes. `I_id` same + `M_id` changed → `implementation:"REPLACED"`. | `lib/change.js`, `lib/descriptor.js` |
@@ -24,7 +24,7 @@ For the long-term direction, see [ROADMAP-2Y.md](ROADMAP-2Y.md).
 | Detect server serving different tools than signed | **Yes** | `bindingConsistency()` compares manifest's `toolsetDigest` to live observation. | `lib/provenance.js` |
 | Prevent unauthorized tool calls | **Yes** | Guard: server must be PINNED, tool in verified toolset, destructive tools require opt-in, Gate 2 policy rules per-call. | `lib/guard.js`, `lib/policy.js` |
 | Prevent calls to unknown tools | **Yes** | `allowUnknownTools: false` by default. | `lib/guard.js` |
-| Prevent calls with schema-violating args | **Yes** (strict mode) | `validateArgs()` walks approved `inputSchema`. | `lib/guard.js` |
+| Prevent calls with schema-violating args | **Partial** (strict mode subset) | `validateArgs()` enforces `type`, `required`, `properties`, `additionalProperties`, `dependentRequired`, `enum`, `const`, `anyOf`, `oneOf`, `not`, `minLength`, `maxLength`, `pattern` (timeout-bounded), `minimum`, `maximum`, `exclusiveMinimum`, `exclusiveMaximum`, `multipleOf`, `items`, `minItems`, `maxItems`, `uniqueItems`. Keywords `$ref`, `if`/`then`/`else`, and `format` are not evaluated. | `lib/guard.js` |
 | Prove what was authorized and called | **Yes** (with receipt key) | Signed, hash-chained Ed25519 receipts bind contract, args, and result. | `lib/receipts.js` |
 | Detect receipt chain tampering | **Yes** | `verifyReceiptChain` recomputes each receipt's digest and checks parentReceipt links. | `lib/receipts.js` |
 | Detect manifest tampering | **Yes** | `verifyManifest` recomputes `manifestDigest`, `toolsetDigest`, and `serverDigest`. | `lib/provenance.js` |
@@ -112,8 +112,15 @@ remains false. See the [4.x migration guide](RELEASE-4.md).
 ### Proxy manifests (call-time enforcement)
 
 Proxy manifests (`lib/manifest.js`, produced by `gen-manifest`) carry
-`createdAt` and `expiresAt`. `checkCall` rejects calls when expired. Default
-expiry is 90 days. This re-runs the danger detector when regenerated.
+`createdAt`, `expiresAt`, and an unkeyed SHA-256 `manifestHash` (`v3-policy`)
+covering `expiresAt`, embedded `inputSchema`, allow/deny decisions,
+`requiredScopes`, and contract digests. `manifestHash` detects accidental
+edits or stale writes; because it is unkeyed, it does not protect against an
+attacker with write access to the local manifest file (protect manifest files
+with OS permissions). `checkCall` rejects calls when expired or when
+`expiresAt` is invalid. Default expiry is 90 days. `4.0.1` (`v2-policy`)
+manifests remain accepted on upgrade when `expiresAt` and embedded
+`inputSchema` validate; running `renew` upgrades them to `v3-policy`.
 
 ## Per-agent auth scopes
 

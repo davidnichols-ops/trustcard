@@ -733,7 +733,7 @@ test('http auto-update preserves operator denial and explicit scopes', async () 
   const manifest = buildManifest([{ name: 'read_file', description: 'tool read_file', inputSchema: { type: 'object', properties: {} } }]);
   manifest.tools[0].allowed = false;
   manifest.tools[0].requiredScopes = ['admin:read'];
-  manifest.manifestHash = computeManifestHash(manifest.tools);
+  manifest.manifestHash = computeManifestHash(manifest.tools, manifest.expiresAt ?? null);
   const manifestPath = join(fixtureDir, "test-http-preserve-policy.json");
   writeFileSync(manifestPath, JSON.stringify(manifest));
   const { proxy, port } = await spawnHttpProxy(manifestPath, upstream.url, ['--auto-update']);

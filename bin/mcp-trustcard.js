@@ -28,6 +28,7 @@ import { changeVector } from "../lib/change.js";
 import { diffToolsets, CHANGE_LEVEL } from "../lib/diff.js";
 import { PinStore, localOrigin } from "../lib/pin.js";
 import { printFingerprint, printDiff } from "../lib/report.js";
+import { sanitizeTerminal } from "../lib/sanitize.js";
 import { EvidenceStore } from "../lib/evidence-store.js";
 import { EVIDENCE_LAYERS } from "../lib/evidence-predicates.js";
 import { BehaviorEngine, SandboxRuntime, InputGenerator, OutputComparator, RegressionCorpus, ReferenceObservation } from "../lib/behavior.js";
@@ -46,24 +47,99 @@ const blue = (s) => c("34", s);
 const dim = (s) => c("2", s);
 const bold = (s) => c("1", s);
 
-function flag(name) { return argv.includes(name); }
-function opt(name, fallback = undefined) {
-  const i = argv.indexOf(name);
-  return i !== -1 ? argv[i + 1] : fallback;
+const BOOL_FLAGS = new Set([
+  "--apply", "--dry-run", "--force", "--help", "-h", "--json", "--no-color",
+  "--no-expiry", "--once", "--quiet", "--signature-only", "--strict",
+  "--verbose", "--version", "-v",
+]);
+const VALUE_FLAGS = new Set([
+  "--interval", "--config", "--url", "--within", "--port", "--manifest",
+  "--out", "--public-out", "--key", "--pins", "--spec", "--json-out",
+  "--batch", "--env-file", "--cwd", "--save-manifest", "--threshold",
+  "--parallel", "--timeout", "--subject", "--predicate", "--since", "--until",
+  "--layer", "--evidence-dir", "--server", "--corpus", "--seed", "--probe",
+  "--tool", "--implementation", "--namespace", "--expires-in", "--claims",
+  "--publisher-name", "--publisher-key", "--scopes", "--secret",
+  "--secret-file", "--auth-secret", "--auth-secret-file", "--allow-tool",
+  "--require-scopes", "--manifest-dir", "--transport", "--header",
+]);
+
+function preDashArgs() {
+  const dash = argv.indexOf("--");
+  return dash === -1 ? argv : argv.slice(0, dash);
 }
+
+function flag(name) {
+  return argv.includes(name);
+}
+
+function opt(name, fallback = undefined) {
+  const prefix = name + "=";
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === name) return i + 1 < argv.length ? argv[i + 1] : fallback;
+    if (a.startsWith(prefix)) return a.slice(prefix.length);
+  }
+  return fallback;
+}
+
 // Collect every occurrence of a repeatable value-taking flag.
 function optsAll(name) {
+  const prefix = name + "=";
   const out = [];
   for (let i = 0; i < argv.length; i++) {
-    if (argv[i] === name && argv[i + 1] !== undefined) { out.push(argv[i + 1]); i++; }
+    const a = argv[i];
+    if (a === name && i + 1 < argv.length) { out.push(argv[i + 1]); i++; }
+    else if (a.startsWith(prefix)) { out.push(a.slice(prefix.length)); }
   }
   return out;
 }
+
+function validateFlags() {
+  const args = preDashArgs();
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (!a.startsWith("-") || a === "-") continue;
+    const eq = a.indexOf("=");
+    if (eq !== -1) {
+      const name = a.slice(0, eq);
+      const val = a.slice(eq + 1);
+      if (BOOL_FLAGS.has(name)) {
+        console.error(`flag ${name} does not take a value`);
+        process.exit(2);
+      }
+      if (!VALUE_FLAGS.has(name)) {
+        console.error(`unknown flag: ${name}`);
+        process.exit(2);
+      }
+      if (val === "") {
+        console.error(`missing value for ${name}`);
+        process.exit(2);
+      }
+      continue;
+    }
+    if (BOOL_FLAGS.has(a)) continue;
+    if (VALUE_FLAGS.has(a)) {
+      const next = args[i + 1];
+      const nextIsKnownFlag = next !== undefined && next.startsWith("--") &&
+        (BOOL_FLAGS.has(next.split("=")[0]) || VALUE_FLAGS.has(next.split("=")[0]));
+      if (next === undefined || nextIsKnownFlag) {
+        console.error(`missing value for ${a}`);
+        process.exit(2);
+      }
+      i++;
+      continue;
+    }
+    console.error(`unknown flag: ${a}`);
+    process.exit(2);
+  }
+}
+
 function positional(skip = 1) {
-  const VALUE_FLAGS = new Set(["--interval", "--config", "--url", "--within", "--port", "--manifest", "--out", "--public-out", "--key", "--pins", "--spec", "--json-out", "--batch", "--env-file", "--cwd", "--save-manifest", "--threshold", "--parallel", "--timeout", "--subject", "--predicate", "--since", "--until", "--layer", "--evidence-dir", "--server", "--corpus", "--seed", "--probe", "--tool", "--implementation", "--namespace", "--expires-in", "--claims", "--publisher-name", "--publisher-key", "--scopes", "--secret", "--secret-file", "--auth-secret", "--auth-secret-file", "--allow-tool", "--require-scopes", "--manifest-dir", "--transport", "--header"]);
+  const args = preDashArgs();
   const out = [];
-  for (let i = skip; i < argv.length; i++) {
-    const a = argv[i];
+  for (let i = skip; i < args.length; i++) {
+    const a = args[i];
     if (VALUE_FLAGS.has(a)) { i++; continue; }
     if (a.startsWith("-")) continue;
     out.push(a);
@@ -150,7 +226,39 @@ Options: --json  --no-color  --pins <path>  --env-file <f>  --cwd <dir>
   console.log(selected.length ? selected.join("\n") : help);
 }
 
-function loadJson(path) { return JSON.parse(readFileSync(path, "utf8")); }
+function loadJson(path) {
+  try {
+    return JSON.parse(readFileSync(path, "utf8"));
+  } catch (e) {
+    if (e instanceof RangeError) throw new Error(`${path}: exceeds maximum supported JSON nesting depth`);
+    throw e;
+  }
+}
+
+function openPinStore(path, { allowCorrupt = false } = {}) {
+  const pins = new PinStore(path);
+  if (pins.corrupt && !allowCorrupt) {
+    console.error(red(`pin store at ${pins.path} is corrupt: ${pins.corruptReason ?? "unreadable"}`));
+    console.error(dim("inspect it with `mcp-trustcard inspect <pins.json>` or pass --force to `mcp-trustcard pin` to reset"));
+    process.exit(1);
+  }
+  return pins;
+}
+
+function parseThresholdOption() {
+  const raw = opt("--threshold");
+  if (raw === undefined) return { supplied: false, value: 50 };
+  if (!/^\d+$/.test(raw)) {
+    console.error(`scan: --threshold must be an integer between 0 and 100 (got ${JSON.stringify(raw)})`);
+    process.exit(2);
+  }
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n < 0 || n > 100) {
+    console.error(`scan: --threshold must be an integer between 0 and 100 (got ${JSON.stringify(raw)})`);
+    process.exit(2);
+  }
+  return { supplied: true, value: n };
+}
 
 function badge(status) {
   if (status === "PASS") return green("PASS");
@@ -173,20 +281,20 @@ function printHealth(r) {
     protocol: "Protocol version",
     latency: "Latency & failure rate",
   };
-  const name = r.serverInfo?.name ?? r.spec.split("/").pop();
+  const name = sanitizeTerminal(r.serverInfo?.name ?? r.spec.split("/").pop());
   console.log("");
-  console.log(`${bold("MCP Trustcard")}: ${bold(name)}  ${dim(r.spec)}`);
+  console.log(`${bold("MCP Trustcard")}: ${bold(name)}  ${dim(sanitizeTerminal(r.spec))}`);
   console.log(dim("─".repeat(56)));
   for (const key of Object.keys(labels)) {
     const chk = r.checks[key];
     if (!chk) continue;
-    console.log(`${labels[key].padEnd(26)} ${badge(chk.status)}  ${dim(chk.detail ?? "")}`);
+    console.log(`${labels[key].padEnd(26)} ${badge(chk.status)}  ${dim(sanitizeTerminal(chk.detail ?? ""))}`);
   }
   console.log(dim("─".repeat(56)));
   if (r.scoreCap) console.log(dim(`Score capped at ${r.scoreCap} for destructive capabilities (raw ${r.rawScore})`));
   const scoreColor = r.score >= 75 ? green : r.score >= 50 ? yellow : red;
   console.log(`${"Score".padEnd(26)} ${scoreColor(bold(`${r.score}/${r.max}`))}`);
-  if (r.tools?.length) console.log(`${dim(`Tools (${r.tools.length}):`)} ${r.tools.slice(0, 8).map((t) => t.name).join(", ")}${r.tools.length > 8 ? "…" : ""}`);
+  if (r.tools?.length) console.log(`${dim(`Tools (${r.tools.length}):`)} ${r.tools.slice(0, 8).map((t) => sanitizeTerminal(t.name)).join(", ")}${r.tools.length > 8 ? "…" : ""}`);
   console.log("");
 }
 
@@ -232,8 +340,7 @@ function runtimeOpts() {
 // CI gating shared by single + batch scans.
 function applyCi(results) {
   const strict = flag("--strict");
-  const thresholdIdx = argv.indexOf("--threshold");
-  const threshold = thresholdIdx !== -1 ? parseInt(argv[thresholdIdx + 1]) || 50 : 50;
+  const { supplied, value: threshold } = parseThresholdOption();
   if (strict) {
     const failures = results.filter((r) => Object.values(r.checks).some((c) => c.status === "FAIL"));
     if (failures.length > 0) {
@@ -242,15 +349,16 @@ function applyCi(results) {
     }
   }
   const belowThreshold = results.filter((r) => r.score < threshold);
-  if (belowThreshold.length > 0 && thresholdIdx !== -1) {
+  if (belowThreshold.length > 0 && supplied) {
     console.error(red(`\n${belowThreshold.length} server(s) below threshold ${threshold} — CI threshold mode`));
     process.exit(1);
   }
-  // default: exit non-zero if any server scores below the pass bar
-  process.exit(results.every((r) => r.score >= 50) ? 0 : 1);
+  // default: exit non-zero if any server scores below the pass bar (or --threshold)
+  process.exit(results.every((r) => r.score >= threshold) ? 0 : 1);
 }
 
 async function cmdScan() {
+  parseThresholdOption();
   const { cwd, injectedEnv } = runtimeOpts();
   const jsonOut = opt("--json-out");
   const batchIdx = argv.indexOf("--batch");
@@ -501,7 +609,7 @@ async function cmdFingerprint() {
   const { cwd, injectedEnv } = runtimeOpts();
   const local = parseLocalCommand(argv.slice(1));
   const posSpec = positional(1)[0];
-  const pins = new PinStore(opt("--pins"));
+  const pins = openPinStore(opt("--pins"));
 
   let card;
   if (local) {
@@ -694,7 +802,7 @@ function trustAnchors(command) {
   }
   const pinsPath = opt("--pins");
   if (pinsPath !== undefined) {
-    const pins = new PinStore(pinsPath);
+    const pins = openPinStore(pinsPath);
     const publishers = pins.list()?.publishers ?? {};
     for (const [keyId, p] of Object.entries(publishers)) {
       if (p?.publicKey) trustedKeys.push({ keyId, publicKey: p.publicKey });
@@ -768,7 +876,8 @@ async function cmdPin() {
   const { cwd, injectedEnv } = runtimeOpts();
   const local = parseLocalCommand(argv.slice(1));
   const posSpec = positional(1)[0];
-  const pins = new PinStore(opt("--pins"));
+  const force = flag("--force");
+  const pins = openPinStore(opt("--pins"), { allowCorrupt: force });
 
   let obs;
   if (local) {
@@ -786,8 +895,8 @@ async function cmdPin() {
   const origin = local ? localOrigin({ ...local, cwd }) : String(posSpec);
   const serverId = { ...(obs.serverInfo ?? {}), origin };
   const key = pins.serverKey(serverId);
-  pins.pinServer(serverId, obs);
-  console.log(`${green("✓")} pinned ${bold(key)}`);
+  pins.pinServer(serverId, obs, null, { force });
+  console.log(`${green("✓")} pinned ${bold(sanitizeTerminal(key))}`);
   console.log(`  toolset: ${obs.toolsetDigest}`);
   console.log(`  server:  ${obs.serverDigest}`);
   console.log(`  tools:   ${obs.tools.length}`);
@@ -797,20 +906,20 @@ async function cmdPin() {
 async function cmdUnpin() {
   const key = positional(1)[0];
   if (!key) { usage(); process.exit(2); }
-  const pins = new PinStore(opt("--pins"));
+  const pins = openPinStore(opt("--pins"));
   pins.removeServerPin(key);
-  console.log(`${green("✓")} removed pin ${key}`);
+  console.log(`${green("✓")} removed pin ${sanitizeTerminal(key)}`);
 }
 
 async function cmdPins() {
-  const pins = new PinStore(opt("--pins"));
+  const pins = openPinStore(opt("--pins"));
   const data = pins.list();
   if (flag("--json")) { console.log(JSON.stringify(data, null, 2)); return; }
   console.log("");
   console.log(`${bold("Trustcard pins")}  ${dim(pins.path)}`);
   console.log(dim("─".repeat(72)));
   for (const [k, v] of Object.entries(data.servers)) {
-    console.log(`${bold(k)}`);
+    console.log(`${bold(sanitizeTerminal(k))}`);
     console.log(`  toolset ${dim(v.toolsetDigest)}`);
     console.log(`  pinned  ${dim(v.firstPinnedAt)}  repins: ${v.repinCount}`);
   }
@@ -920,9 +1029,14 @@ async function cmdInspect() {
 
   let data;
   try {
-    data = JSON.parse(readFileSync(file, "utf8"));
+    data = loadJson(file);
   } catch (e) {
     console.error(`inspect: cannot read ${file}: ${e.message}`);
+    process.exit(1);
+  }
+
+  if (!data || typeof data !== "object" || Array.isArray(data)) {
+    console.error(`inspect: expected a JSON object in ${file}`);
     process.exit(1);
   }
 
@@ -988,20 +1102,27 @@ function inspectProvenanceManifest(m, file) {
 function inspectProxyManifest(m, file) {
   console.log(`Trustcard Proxy Manifest: ${file}`);
   console.log("─".repeat(60));
-  console.log(`  Server:     ${m.serverInfo?.name ?? "?"} ${m.serverInfo?.version ?? ""}`);
-  console.log(`  Spec:       ${m.spec ?? "?"}`);
-  console.log(`  Hash:       ${m.manifestHash}`);
-  console.log(`  Created:    ${m.createdAt}`);
-  console.log(`  Expires:    ${m.expiresAt ?? "never"}${m.expiresAt && Date.parse(m.expiresAt) < Date.now() ? " (EXPIRED)" : ""}`);
+  console.log(`  Server:     ${sanitizeTerminal(m.serverInfo?.name ?? "?")} ${sanitizeTerminal(m.serverInfo?.version ?? "")}`);
+  console.log(`  Spec:       ${sanitizeTerminal(m.spec ?? "?")}`);
+  console.log(`  Hash:       ${sanitizeTerminal(m.manifestHash)}`);
+  console.log(`  Created:    ${sanitizeTerminal(m.createdAt)}`);
+  console.log(`  Expires:    ${sanitizeTerminal(m.expiresAt ?? "never")}${m.expiresAt && Date.parse(m.expiresAt) < Date.now() ? " (EXPIRED)" : ""}`);
   const hs = manifestHashStatus(m);
-  console.log(`  Integrity:  ${hs.ok ? (hs.format === "legacy-v1" ? `OK (legacy hash — scopes/contract not covered)` : `OK (policy hash covers decisions, scopes, contracts)`) : `MISMATCH — ${hs.detail}`}`);
-  console.log(`  Tools:      ${m.summary.totalTools} total, ${m.summary.allowedTools} allowed, ${m.summary.dangerousTools} dangerous${m.summary.overriddenTools ? `, ${m.summary.overriddenTools} overridden` : ""}`);
+  const integrityLabel = !hs.ok
+    ? `MISMATCH — ${hs.detail}`
+    : hs.format === "v3-policy"
+      ? "OK (v3-policy hash covers expiry, decisions, scopes, embedded schemas, contracts)"
+      : hs.format === "v2-policy"
+        ? "OK (v2-policy 4.0.1 hash — expiry/embedded schemas not hashed; renew to upgrade)"
+        : "OK (legacy hash — scopes/expiry/contract not covered)";
+  console.log(`  Integrity:  ${integrityLabel}`);
+  console.log(`  Tools:      ${m.summary?.totalTools ?? m.tools.length} total, ${m.summary?.allowedTools ?? "?"} allowed, ${m.summary?.dangerousTools ?? "?"} dangerous${m.summary?.overriddenTools ? `, ${m.summary.overriddenTools} overridden` : ""}`);
   console.log("");
   console.log("  Tools:");
   for (const t of m.tools) {
     const status = t.manualOverride ? "[override]" : t.allowed ? "[allowed]" : "[blocked]";
     const danger = t.dangerScore > 0 ? ` danger=${t.dangerScore}(${t.dangerConfidence})` : "";
-    console.log(`    ${t.name.padEnd(36)} ${status}${danger}`);
+    console.log(`    ${sanitizeTerminal(t.name).padEnd(36)} ${status}${danger}`);
   }
   return hs.ok;
 }
@@ -1773,6 +1894,7 @@ async function main() {
   if (!cmd || cmd === "help") return usage(argv[1], argv[2]);
   if (options.includes("-h") || options.includes("--help")) return usage(cmd, argv[1]);
   if (options.includes("-v") || options.includes("--version")) return console.log(TRUSTCARD_VERSION);
+  validateFlags();
   switch (cmd) {
     case "scan": return cmdScan();
     case "scan-config": return cmdScanConfig();

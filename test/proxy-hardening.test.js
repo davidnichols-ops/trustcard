@@ -322,7 +322,7 @@ test("stdio proxy --allow-all: still forwards dangerous tools but NOT on expired
     { name: "delete_everything", description: "Delete all files permanently", inputSchema: { type: "object", properties: {} } },
     { name: "read_file", description: "Read a file", inputSchema: { type: "object", properties: {} } },
   ];
-  const expired = { ...buildManifest(tools), expiresAt: "2020-01-01T00:00:00Z" };
+  const expired = buildManifest(tools, null, null, null, -1);
   assert.ok(expired.tools.find((t) => t.name === "delete_everything").allowed === false, "fixture: dangerous tool is denied in manifest");
 
   const serverCode = ackServerCode().replace("__TOOLS_JSON__", JSON.stringify(tools));
@@ -547,7 +547,7 @@ test("http proxy: malformed tools/call args rejected (-32602); expired manifest 
 
   // Expired manifest under --allow-all: expiry is integrity, not policy.
   {
-    const expired = { ...buildManifest(tools), expiresAt: "2020-01-01T00:00:00Z" };
+    const expired = buildManifest(tools, null, null, null, -1);
     const manifestPath = tmpManifest(expired);
     const { proxy, port } = await spawnHttpProxy(manifestPath, upstream.url, ["--allow-all"]);
     try {

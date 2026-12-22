@@ -8,7 +8,7 @@ You need Node.js 18+, npm and Bash. This demo runs the bundled example server in
 
 ```bash
 cd "$(mktemp -d)"
-npm install --ignore-scripts --no-save mcp-trustcard@4.0.1
+npm install --ignore-scripts --no-save mcp-trustcard@4.0.2
 export PATH="$PWD/node_modules/.bin:$PATH"
 export EX="$PWD/node_modules/mcp-trustcard/examples/bruce-lee/server.js"
 export TRUSTCARD_PINS="$PWD/demo-pins.json" BRUCE_LEE_LOG_PATH="$PWD/demo-audit.jsonl"

@@ -1,5 +1,22 @@
 # Changelog
 
+## [4.0.2] — 2026-12-21
+
+### Security and correctness
+
+- **Diff & drift detection (`lib/diff.js`, `lib/fingerprint.js`, `lib/report.js`)**: `diffTool()` now compares `annotations.title` (flagging edits as `NON_BREAKING` or `ANNOTATION_DOWNGRADE` when prompt-injection markers appear) and never returns `NONE` when semantic projections differ. `fingerprint` never prints "identical (digest match)" when `drift.status === "drifted"`.
+- **Proxy manifest integrity (`lib/manifest.js`, `lib/fleet.js`)**: `manifestHash` (`v3-policy`) now covers `expiresAt` and each tool's embedded `inputSchema`. Both proxies verify embedded `inputSchema` against `schemaHash` on load and reject invalid or falsy `expiresAt` values (such as `0`). `4.0.1` (`v2-policy`) manifests remain accepted on upgrade when `expiresAt` and embedded `inputSchema` validate; `renew` upgrades them to `v3-policy`.
+- **Terminal sanitization (`lib/sanitize.js`, `lib/report.js`, `bin/mcp-trustcard.js`)**: ANSI CSI/OSC/ESC sequences, C0/C1 control characters, and Unicode bidi overrides are stripped from server-supplied strings in human-readable CLI output without altering `--json`.
+- **Strict argument validation (`lib/guard.js`)**: `validateArgs()` now enforces `anyOf`, `oneOf`, `not`, `exclusiveMinimum`, `exclusiveMaximum`, `minItems`, `maxItems`, `uniqueItems`, `multipleOf`, and `dependentRequired`. Supported vs. unsupported JSON Schema keywords are documented in `docs/SECURITY-MODEL.md`.
+- **Pin store safety (`lib/pin.js`, `bin/mcp-trustcard.js`)**: `pins`, `fingerprint`, `pin`, and `unpin` fail non-zero on corrupt or unknown-schema pin stores instead of reading as empty or overwriting; `pin --force` explicitly resets a corrupt store.
+- **CLI & proxy hardening (`bin/mcp-trustcard.js`, `bin/mcp-proxy.js`, `bin/mcp-http-proxy.js`, `lib/provenance.js`, `lib/client.js`)**:
+  - Support `--flag=value`, reject missing flag values, and reject unknown flags.
+  - Validate `--threshold` strictly as an integer in `0..100` (preserving `0`).
+  - Guard `inspect` against `null` and non-object JSON.
+  - Return JSON-RPC `-32602` on non-string `params.name` in both stdio and HTTP proxies instead of hanging.
+  - Reject unknown extra keys inside `signature` in `verifyManifest()`, reject duplicate tool names in `gen-manifest` and provenance `manifest`, report missing local binaries (`ENOENT`) immediately instead of waiting for `initialize` timeout, and fail cleanly on deeply nested JSON in `verify`.
+- **Release standard & packaging**: Includes the TrustCard release standard and isolated HTTP proxy test fixtures (PR #15), and excludes `docs/hero-banner.png` from the npm tarball.
+
 ## [4.0.1] — 2026-12-14
 
 - Help and version requests exit before command execution. In 4.0.0, `keygen --help` generated a keypair and printed the private key.

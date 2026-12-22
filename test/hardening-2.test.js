@@ -297,8 +297,7 @@ test("C: renewServer reports legacy-format action, reapproval-required reason", 
 test("C: renew defaults to a 14-day window and reapprove --dry-run shows a preview mark", (t) => {
   const dir = tmpdirFor(t);
   // Manifest fresh for 80 days → skipped under the default 14d window.
-  const m = buildManifest([TOOL_SEARCH]);
-  m.expiresAt = new Date(Date.now() + 80 * 86_400_000).toISOString();
+  const m = buildManifest([TOOL_SEARCH], null, null, null, 80);
   const manifestPath = join(dir, "m.json");
   writeFileSync(manifestPath, JSON.stringify(m));
   const cfg = join(dir, "config.json");
