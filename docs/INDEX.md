@@ -10,6 +10,7 @@ Start with the [five-minute walkthrough](FIVE-MINUTES.md). For upgrades, see [4.
 | Document | Why read it |
 |---|---|
 | [`README.md`](../README.md) | High-level overview, quickstart, CLI commands, and what trustcard does not claim. |
+| [`RELEASE-STANDARD.md`](RELEASE-STANDARD.md) | Compatibility, regression evidence, lifecycle checks and review expectations for the next update. |
 | [`AGENTS.md`](../AGENTS.md) | Contributor guide to the architecture map, invariants, test commands, and agent-facing conventions. Read this before editing code. |
 | [`SECURITY-MODEL.md`](SECURITY-MODEL.md) | The guarantees table: what is proven, what is partially mitigated, and what is out of scope. |
 

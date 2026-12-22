@@ -508,6 +508,8 @@ Key documents:
 
 ## Development
 
+Before changing TrustCard, read the [release standard](docs/RELEASE-STANDARD.md) for compatibility checks, test evidence and recovery expectations.
+
 ```bash
 npm test
 npm run test:fast

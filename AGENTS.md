@@ -2,17 +2,19 @@
 
 ## What this is
 
-trustcard is **cryptographic trust infrastructure for MCP servers**, and the start of a protocol-neutral trust substrate for executable capabilities. v3.0.3 builds on v1 identity/provenance/v2 policy/receipts with three new layers:
+trustcard is **cryptographic trust infrastructure for MCP servers**, and the start of a protocol-neutral trust substrate for executable capabilities. The product also includes these layers:
 
-1. **Behavioral verification** (`lib/behavior.js`) — sandboxed, deterministic probing that can fail a server whose static contract is unchanged.
+1. **Behavioral verification** (`lib/behavior.js`) — deterministic probing in a child process with host permissions that can fail a server whose static contract is unchanged.
 2. **Evidence substrate** (`lib/evidence.js`, `lib/evidence-store.js`) — content-addressed, immutable observations.
 3. **HTTP/SSE transport parity** (`lib/client-http.js`) — experimental streamable-http and SSE client.
 
 Read `docs/INDEX.md` first, then `docs/SECURITY-MODEL.md`, `docs/SPEC.md`, and `docs/BEHAVIOR.md`.
 
+Follow [the release standard](docs/RELEASE-STANDARD.md) when planning, implementing and reviewing changes. Record the user-visible baseline and the evidence for each changed behavior.
+
 ## Commands
 
-- Test: `npm test` → `node --test test/*.test.js` (647 tests, all should pass)
+- Test: `npm test` → `node --test test/*.test.js` (report passed, failed and skipped counts)
   - IMPORTANT: the `test/*.test.js` glob is required. Bare `node --test`
     also matches `test/helpers.js` and the fixture servers, which hang the
     runner (child processes keep stdio open). Don't "simplify" the glob away.
