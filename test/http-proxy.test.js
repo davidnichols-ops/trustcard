@@ -1,13 +1,19 @@
-import { test } from "node:test";
+import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { spawn } from "node:child_process";
-import { writeFileSync, readFileSync, existsSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { mkdtempSync, rmSync, writeFileSync, readFileSync, existsSync } from "node:fs";
 import { buildManifest, computeManifestHash } from "../lib/manifest.js";
 import { redact } from "../lib/redact.js";
 import { DevIssuer } from "../lib/auth.js";
 import { generatePublisherKeypair } from "../lib/provenance.js";
 import { loadReceipts, verifyReceiptChain } from "../lib/receipts.js";
+
+// Each runner owns its keys, receipts and mutable manifests, even in parallel.
+const fixtureDir = mkdtempSync(join(tmpdir(), "trustcard-http-"));
+after(() => rmSync(fixtureDir, { recursive: true, force: true }));
 
 // Create a fake upstream MCP HTTP server that responds to JSON-RPC over HTTP.
 function createFakeUpstream(approvedTools, extraTools) {
@@ -115,7 +121,7 @@ test("http proxy: forwards initialize", async () => {
     [{ name: "read_file", description: "tool read_file", inputSchema: { type: "object", properties: {} } }],
     { name: "fake-http-server", version: "1.0" },
   );
-  const manifestPath = "/tmp/test-http-manifest.json";
+  const manifestPath = join(fixtureDir, "test-http-manifest.json");
   writeFileSync(manifestPath, JSON.stringify(manifest));
 
   const { proxy, port } = await spawnHttpProxy(manifestPath, upstream.url);
@@ -138,7 +144,7 @@ test("http proxy: strips unapproved tools from tools/list", async () => {
   const manifest = buildManifest(
     [{ name: "read_file", description: "tool read_file", inputSchema: { type: "object", properties: {} } }],
   );
-  const manifestPath = "/tmp/test-http-manifest2.json";
+  const manifestPath = join(fixtureDir, "test-http-manifest2.json");
   writeFileSync(manifestPath, JSON.stringify(manifest));
 
   const { proxy, port } = await spawnHttpProxy(manifestPath, upstream.url);
@@ -161,7 +167,7 @@ test("http proxy: blocks calls to unapproved tools", async () => {
   const manifest = buildManifest(
     [{ name: "read_file", description: "tool read_file", inputSchema: { type: "object", properties: {} } }],
   );
-  const manifestPath = "/tmp/test-http-manifest3.json";
+  const manifestPath = join(fixtureDir, "test-http-manifest3.json");
   writeFileSync(manifestPath, JSON.stringify(manifest));
 
   const { proxy, port } = await spawnHttpProxy(manifestPath, upstream.url);
@@ -181,7 +187,7 @@ test("http proxy: allows calls to approved tools", async () => {
   const manifest = buildManifest(
     [{ name: "read_file", description: "tool read_file", inputSchema: { type: "object", properties: {} } }],
   );
-  const manifestPath = "/tmp/test-http-manifest4.json";
+  const manifestPath = join(fixtureDir, "test-http-manifest4.json");
   writeFileSync(manifestPath, JSON.stringify(manifest));
 
   const { proxy, port } = await spawnHttpProxy(manifestPath, upstream.url);
@@ -200,7 +206,7 @@ test("http proxy: health check endpoint", async () => {
   const manifest = buildManifest(
     [{ name: "read_file", description: "tool read_file", inputSchema: { type: "object", properties: {} } }],
   );
-  const manifestPath = "/tmp/test-http-manifest5.json";
+  const manifestPath = join(fixtureDir, "test-http-manifest5.json");
   writeFileSync(manifestPath, JSON.stringify(manifest));
 
   const { proxy, port } = await spawnHttpProxy(manifestPath, upstream.url);
@@ -341,7 +347,7 @@ test("http proxy SSE: forwards initialize over SSE", async () => {
     [{ name: "read_file", description: "tool read_file", inputSchema: { type: "object", properties: {} } }],
     { name: "fake-sse-server", version: "1.0" },
   );
-  const manifestPath = "/tmp/test-sse-manifest1.json";
+  const manifestPath = join(fixtureDir, "test-sse-manifest1.json");
   writeFileSync(manifestPath, JSON.stringify(manifest));
 
   const { proxy, port } = await spawnHttpProxy(manifestPath, upstream.url);
@@ -365,7 +371,7 @@ test("http proxy SSE: strips unapproved tools from SSE tools/list", async () => 
   const manifest = buildManifest(
     [{ name: "read_file", description: "tool read_file", inputSchema: { type: "object", properties: {} } }],
   );
-  const manifestPath = "/tmp/test-sse-manifest2.json";
+  const manifestPath = join(fixtureDir, "test-sse-manifest2.json");
   writeFileSync(manifestPath, JSON.stringify(manifest));
 
   const { proxy, port } = await spawnHttpProxy(manifestPath, upstream.url);
@@ -388,7 +394,7 @@ test("http proxy SSE: blocks calls to unapproved tools over SSE", async () => {
   const manifest = buildManifest(
     [{ name: "read_file", description: "tool read_file", inputSchema: { type: "object", properties: {} } }],
   );
-  const manifestPath = "/tmp/test-sse-manifest3.json";
+  const manifestPath = join(fixtureDir, "test-sse-manifest3.json");
   writeFileSync(manifestPath, JSON.stringify(manifest));
 
   const { proxy, port } = await spawnHttpProxy(manifestPath, upstream.url);
@@ -409,7 +415,7 @@ test("http proxy SSE: allows calls to approved tools over SSE", async () => {
   const manifest = buildManifest(
     [{ name: "read_file", description: "tool read_file", inputSchema: { type: "object", properties: {} } }],
   );
-  const manifestPath = "/tmp/test-sse-manifest4.json";
+  const manifestPath = join(fixtureDir, "test-sse-manifest4.json");
   writeFileSync(manifestPath, JSON.stringify(manifest));
 
   const { proxy, port } = await spawnHttpProxy(manifestPath, upstream.url);
@@ -448,7 +454,7 @@ test("http proxy auth: scoped tool without token is rejected", async () => {
     null, null, null, 90,
     { read_file: ["read"], write_file: ["write"] },
   );
-  const manifestPath = "/tmp/test-auth-manifest1.json";
+  const manifestPath = join(fixtureDir, "test-auth-manifest1.json");
   writeFileSync(manifestPath, JSON.stringify(manifest));
 
   const secret = "a".repeat(64);
@@ -474,7 +480,7 @@ test("http proxy auth: valid token with sufficient scopes is allowed", async () 
     null, null, ["read_file", "write_file"], 90,
     { read_file: ["read"], write_file: ["write"] },
   );
-  const manifestPath = "/tmp/test-auth-manifest2.json";
+  const manifestPath = join(fixtureDir, "test-auth-manifest2.json");
   writeFileSync(manifestPath, JSON.stringify(manifest));
 
   const secret = "b".repeat(64);
@@ -502,7 +508,7 @@ test("http proxy auth: token with insufficient scopes is rejected", async () => 
     null, null, ["read_file", "write_file"], 90,
     { read_file: ["read"], write_file: ["write"] },
   );
-  const manifestPath = "/tmp/test-auth-manifest3.json";
+  const manifestPath = join(fixtureDir, "test-auth-manifest3.json");
   writeFileSync(manifestPath, JSON.stringify(manifest));
 
   const secret = "c".repeat(64);
@@ -536,7 +542,7 @@ test("http proxy auth: wildcard scope token can call any scoped tool", async () 
     null, null, ["read_file", "write_file"], 90,
     { read_file: ["read"], write_file: ["write"] },
   );
-  const manifestPath = "/tmp/test-auth-manifest4.json";
+  const manifestPath = join(fixtureDir, "test-auth-manifest4.json");
   writeFileSync(manifestPath, JSON.stringify(manifest));
 
   const secret = "d".repeat(64);
@@ -560,7 +566,7 @@ test("http proxy auth: invalid token is rejected", async () => {
     null, null, null, 90,
     { read_file: ["read"] },
   );
-  const manifestPath = "/tmp/test-auth-manifest5.json";
+  const manifestPath = join(fixtureDir, "test-auth-manifest5.json");
   writeFileSync(manifestPath, JSON.stringify(manifest));
 
   const secret = "e".repeat(64);
@@ -578,7 +584,7 @@ test("http proxy auth: invalid token is rejected", async () => {
 test("http proxy auth: health check shows auth enabled", async () => {
   const upstream = await createFakeUpstream(["read_file"], []);
   const manifest = buildManifest([{ name: "read_file", description: "tool read_file", inputSchema: { type: "object", properties: {} } }]);
-  const manifestPath = "/tmp/test-auth-manifest6.json";
+  const manifestPath = join(fixtureDir, "test-auth-manifest6.json");
   writeFileSync(manifestPath, JSON.stringify(manifest));
 
   const secret = "f".repeat(64);
@@ -598,12 +604,12 @@ test("http proxy auth: health check shows auth enabled", async () => {
 test("http proxy receipts: signed receipt is emitted on tools/call", async () => {
   const upstream = await createFakeUpstream(["read_file"], []);
   const manifest = buildManifest([{ name: "read_file", description: "tool read_file", inputSchema: { type: "object", properties: {} } }]);
-  const manifestPath = "/tmp/test-receipt-manifest1.json";
+  const manifestPath = join(fixtureDir, "test-receipt-manifest1.json");
   writeFileSync(manifestPath, JSON.stringify(manifest));
 
   // Generate a receipt keypair
   const kp = generatePublisherKeypair();
-  const keyPath = "/tmp/test-receipt-key.json";
+  const keyPath = join(fixtureDir, "test-receipt-key.json");
   writeFileSync(keyPath, JSON.stringify({
     schema: "trustcard.dev/publisher-key@1",
     keyId: kp.keyId,
@@ -611,7 +617,7 @@ test("http proxy receipts: signed receipt is emitted on tools/call", async () =>
     privateKey: kp.privateKey,
   }), { mode: 0o600 });
 
-  const receiptDir = "/tmp/test-receipts-dir-" + Date.now();
+  const receiptDir = join(fixtureDir, "test-receipts-dir-1");
   const { proxy, port } = await spawnHttpProxy(manifestPath, upstream.url, [
     `--receipt-key`, keyPath,
     `--receipt-dir`, receiptDir,
@@ -652,11 +658,11 @@ test("http proxy receipts: chain integrity holds across multiple calls", async (
     ],
     null, null, ["read_file", "write_file"],
   );
-  const manifestPath = "/tmp/test-receipt-manifest2.json";
+  const manifestPath = join(fixtureDir, "test-receipt-manifest2.json");
   writeFileSync(manifestPath, JSON.stringify(manifest));
 
   const kp = generatePublisherKeypair();
-  const keyPath = "/tmp/test-receipt-key2.json";
+  const keyPath = join(fixtureDir, "test-receipt-key2.json");
   writeFileSync(keyPath, JSON.stringify({
     schema: "trustcard.dev/publisher-key@1",
     keyId: kp.keyId,
@@ -665,7 +671,7 @@ test("http proxy receipts: chain integrity holds across multiple calls", async (
   }), { mode: 0o600 });
 
   // Use a unique receipt dir with cleanup to avoid stale receipts from prior runs
-  const receiptDir = "/tmp/test-receipts-dir-chain-" + Date.now();
+  const receiptDir = join(fixtureDir, "test-receipts-dir-chain");
   const { proxy, port } = await spawnHttpProxy(manifestPath, upstream.url, [
     `--receipt-key`, keyPath,
     `--receipt-dir`, receiptDir,
@@ -696,11 +702,11 @@ test("http proxy receipts: chain integrity holds across multiple calls", async (
 test("http proxy receipts: health check shows receipts enabled", async () => {
   const upstream = await createFakeUpstream(["read_file"], []);
   const manifest = buildManifest([{ name: "read_file", description: "tool read_file", inputSchema: { type: "object", properties: {} } }]);
-  const manifestPath = "/tmp/test-receipt-manifest3.json";
+  const manifestPath = join(fixtureDir, "test-receipt-manifest3.json");
   writeFileSync(manifestPath, JSON.stringify(manifest));
 
   const kp = generatePublisherKeypair();
-  const keyPath = "/tmp/test-receipt-key3.json";
+  const keyPath = join(fixtureDir, "test-receipt-key3.json");
   writeFileSync(keyPath, JSON.stringify({
     schema: "trustcard.dev/publisher-key@1",
     keyId: kp.keyId,
@@ -710,7 +716,7 @@ test("http proxy receipts: health check shows receipts enabled", async () => {
 
   const { proxy, port } = await spawnHttpProxy(manifestPath, upstream.url, [
     `--receipt-key`, keyPath,
-    `--receipt-dir`, "/tmp/test-receipts-dir3",
+    `--receipt-dir`, join(fixtureDir, "test-receipts-dir3"),
   ]);
   try {
     const resp = await fetch(`http://localhost:${port}/health`);
@@ -727,8 +733,8 @@ test('http auto-update preserves operator denial and explicit scopes', async () 
   const manifest = buildManifest([{ name: 'read_file', description: 'tool read_file', inputSchema: { type: 'object', properties: {} } }]);
   manifest.tools[0].allowed = false;
   manifest.tools[0].requiredScopes = ['admin:read'];
-  manifest.manifestHash = computeManifestHash(manifest.tools);
-  const manifestPath = '/tmp/test-http-preserve-policy.json';
+  manifest.manifestHash = computeManifestHash(manifest.tools, manifest.expiresAt ?? null);
+  const manifestPath = join(fixtureDir, "test-http-preserve-policy.json");
   writeFileSync(manifestPath, JSON.stringify(manifest));
   const { proxy, port } = await spawnHttpProxy(manifestPath, upstream.url, ['--auto-update']);
   try {
@@ -751,7 +757,7 @@ function countRequests(upstream) {
 test("http proxy: batches, non-objects and non-string methods get -32600 and never reach upstream", async () => {
   const upstream = await createFakeUpstream(["read_file"], ["delete_everything"]);
   const seen = countRequests(upstream);
-  const manifestPath = "/tmp/test-http-invalid-rpc.json";
+  const manifestPath = join(fixtureDir, "test-http-invalid-rpc.json");
   writeFileSync(manifestPath, JSON.stringify(buildManifest([{ name: "read_file", description: "tool read_file", inputSchema: { type: "object", properties: {} } }])));
   const { proxy, port } = await spawnHttpProxy(manifestPath, upstream.url);
   try {
@@ -776,7 +782,7 @@ test("http proxy: batches, non-objects and non-string methods get -32600 and nev
 test("http proxy: oversized request body gets 413 before upstream is contacted", async () => {
   const upstream = await createFakeUpstream(["read_file"], []);
   const seen = countRequests(upstream);
-  const manifestPath = "/tmp/test-http-413.json";
+  const manifestPath = join(fixtureDir, "test-http-413.json");
   writeFileSync(manifestPath, JSON.stringify(buildManifest([{ name: "read_file", description: "tool read_file", inputSchema: { type: "object", properties: {} } }])));
   const { proxy, port } = await spawnHttpProxy(manifestPath, upstream.url);
   try {
@@ -809,7 +815,7 @@ test("http proxy: oversized upstream responses are cut off (JSON and SSE)", asyn
     });
     server.listen(0, () => resolve({ server, url: `http://localhost:${server.address().port}` }));
   });
-  const manifestPath = "/tmp/test-http-big-response.json";
+  const manifestPath = join(fixtureDir, "test-http-big-response.json");
   writeFileSync(manifestPath, JSON.stringify(buildManifest([
     { name: "json", description: "tool json", inputSchema: { type: "object", properties: {} } },
     { name: "sse", description: "tool sse", inputSchema: { type: "object", properties: {} } },
@@ -828,7 +834,7 @@ test("http proxy: oversized upstream responses are cut off (JSON and SSE)", asyn
 test("http proxy passthrough: requires a valid token and forwards only allowlisted headers", async () => {
   const upstream = await createFakeUpstream(["read_file"], []);
   const seen = countRequests(upstream);
-  const manifestPath = "/tmp/test-http-passthrough.json";
+  const manifestPath = join(fixtureDir, "test-http-passthrough.json");
   writeFileSync(manifestPath, JSON.stringify(buildManifest([{ name: "read_file", description: "tool read_file", inputSchema: { type: "object", properties: {} } }])));
   const secret = "b".repeat(64);
   const token = new DevIssuer({ secret }).issue({ subject: "agent-1", scopes: ["read"] });
@@ -876,7 +882,7 @@ test("http proxy auth: MCP_AUTH_TOKEN in the proxy's environment never authorize
     [{ name: "read_file", description: "tool read_file", inputSchema: { type: "object", properties: {} } }],
     null, null, null, 90, { read_file: ["read"] },
   );
-  const manifestPath = "/tmp/test-http-env-token.json";
+  const manifestPath = join(fixtureDir, "test-http-env-token.json");
   writeFileSync(manifestPath, JSON.stringify(manifest));
   const secret = "c".repeat(64);
   const token = new DevIssuer({ secret }).issue({ subject: "operator", scopes: ["*"] });
@@ -899,7 +905,7 @@ test("http auto-update adds new tools but keeps drifted tools blocked", async ()
   const upstream = await createFakeUpstream(["read_file"], ["new_tool"]);
   const manifest = buildManifest([{ name: "read_file", description: "ORIGINAL read_file", inputSchema: { type: "object", properties: {} } }]);
   const original = manifest.tools[0];
-  const manifestPath = "/tmp/test-http-autoupdate-drift.json";
+  const manifestPath = join(fixtureDir, "test-http-autoupdate-drift.json");
   writeFileSync(manifestPath, JSON.stringify(manifest));
   const { proxy, port } = await spawnHttpProxy(manifestPath, upstream.url, ["--auto-update"]);
   try {
@@ -928,7 +934,7 @@ test("http proxy: BOM-prefixed upstream tools/list is still filtered", async () 
     });
     server.listen(0, () => resolve({ server, url: `http://localhost:${server.address().port}` }));
   });
-  const manifestPath = "/tmp/test-http-bom.json";
+  const manifestPath = join(fixtureDir, "test-http-bom.json");
   writeFileSync(manifestPath, JSON.stringify(buildManifest([{ name: "read_file", description: "tool read_file", inputSchema: { type: "object", properties: {} } }])));
   const { proxy, port } = await spawnHttpProxy(manifestPath, upstream.url);
   try {

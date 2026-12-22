@@ -19,7 +19,7 @@ function fixture(t, manifest = buildManifest([tool])) {
 // then reseal the manifestHash (as a regenerated manifest would). A manifest
 // whose recorded hash no longer covers its contents is refused by
 // assertProxyManifest — that is the tamper-evidence feature, not a bug.
-function reseal(m) { m.manifestHash = computeManifestHash(m.tools); return m; }
+function reseal(m) { m.manifestHash = computeManifestHash(m.tools, m.expiresAt ?? null); return m; }
 test('renewal preserves policy and refuses every semantic drift', () => {
   const m = buildManifest([tool]);
   m.tools[0].allowed = false; m.tools[0].requiredScopes = ['read']; reseal(m);

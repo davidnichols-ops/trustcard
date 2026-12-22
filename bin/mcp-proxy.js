@@ -273,6 +273,19 @@ async function handleClientMessage(msg) {
       return;
     }
     const toolName = msg.params?.name;
+    if (typeof toolName !== "string" || !toolName) {
+      log("BLOCKED tools/call: params.name must be a non-empty string");
+      sendToClient({
+        jsonrpc: "2.0",
+        id: msg.id,
+        error: {
+          code: -32602,
+          message: "mcp-proxy: tools/call requires a non-empty string params.name",
+          data: { reason: "INVALID_TOOL_NAME" },
+        },
+      });
+      return;
+    }
 
     // Auth: extract and validate token if auth is configured.
     // The token is validated once per call and passed to checkCall for scope checking.

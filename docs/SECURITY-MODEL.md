@@ -1,15 +1,10 @@
 # Trustcard Security Model
 
-> **The one-sentence version:** trustcard guarantees that the tool an agent
-> calls is bit-for-bit the tool a known publisher signed and the client pinned,
-> that the running server passed the behavioral probes the operator chose to run,
-> and that the whole chain is recorded as tamper-evident evidence — or it stops
-> the call and says exactly what changed. It does not guarantee the tool is
-> *good*.
-
-This document states what trustcard v3.0.3 guarantees, what it does not, and
-the mechanism behind each claim. Read it before deploying trustcard anywhere
-someone will ask "but does it protect against X?"
+TrustCard compares advertised tool contracts, verifies signed manifests against
+independent publisher keys and enforces policy on calls routed through a guard
+or proxy in enforcement mode. Operators choose which checks to configure.
+A matching contract cannot establish which executable is running. Behavioral
+probes cover the cases exercised. Signed receipts require a configured key.
 
 For attack-by-attack analysis, see [THREAT-MODEL.md](THREAT-MODEL.md).
 For wire format and field semantics, see [SPEC.md](SPEC.md).
@@ -20,16 +15,16 @@ For the long-term direction, see [ROADMAP-2Y.md](ROADMAP-2Y.md).
 
 | Property | Guaranteed? | Mechanism | Code |
 |---|---|---|---|
-| Detect tool definition drift | **Yes** | Capability digest (SHA-256 of JCS-canonicalized semantic projection). Any change to name, description, inputSchema, outputSchema, or annotations alters the digest. | `lib/identity.js` |
+| Detect tool definition drift | **Yes** | Capability digest (SHA-256 of JCS-canonicalized semantic projection). Any change to name, description, inputSchema, outputSchema, or standard semantic annotations (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`, `title`) alters the digest. Custom/vendor annotation keys outside those five fields are not part of the v1 identity projection. | `lib/identity.js` |
 | Detect tool addition/removal | **Yes** | `toolsetDigest` is the sorted hash of all tool digests. Adding or removing a tool changes it. | `lib/identity.js` |
-| Classify change severity | **Yes** | Five-level taxonomy: NONE < SYNTACTIC < NON_BREAKING < ANNOTATION_DOWNGRADE < PERMISSION_CHANGE < BREAKING. | `lib/diff.js` |
-| Detect implementation replacement | **Yes** | `changeVector()` across interface/permission/implementation/provenance axes. `I_id` same + `M_id` changed → `implementation:"REPLACED"`. | `lib/change.js`, `lib/descriptor.js` |
-| Verify publisher authorization | **Yes** | Ed25519 signature over the JCS-canonicalized manifest payload. | `lib/provenance.js` |
-| Verify publisher key continuity | **Yes** | TOFU pinning: first-seen key is pinned; a different key for the same keyId is drift. | `lib/pin.js` |
+| Classify change severity | **Yes** | Change levels: NONE < SYNTACTIC < NON_BREAKING < ANNOTATION_DOWNGRADE < PERMISSION_CHANGE < BREAKING. | `lib/diff.js` |
+| Detect implementation replacement | **With comparable implementation evidence** | `changeVector()` across interface/permission/implementation/provenance axes. `I_id` same + `M_id` changed → `implementation:"REPLACED"`. | `lib/change.js`, `lib/descriptor.js` |
+| Verify publisher authorization | **With an independent anchor** | Verify the Ed25519 signature and match the signer to a trusted key. | `lib/provenance.js` |
+| Verify publisher key continuity | **Yes** | An explicitly pinned key establishes continuity. Fingerprinting does not enroll publisher keys. | `lib/pin.js` |
 | Detect server serving different tools than signed | **Yes** | `bindingConsistency()` compares manifest's `toolsetDigest` to live observation. | `lib/provenance.js` |
 | Prevent unauthorized tool calls | **Yes** | Guard: server must be PINNED, tool in verified toolset, destructive tools require opt-in, Gate 2 policy rules per-call. | `lib/guard.js`, `lib/policy.js` |
 | Prevent calls to unknown tools | **Yes** | `allowUnknownTools: false` by default. | `lib/guard.js` |
-| Prevent calls with schema-violating args | **Yes** (strict mode) | `validateArgs()` walks approved `inputSchema`. | `lib/guard.js` |
+| Prevent calls with schema-violating args | **Partial** (strict mode subset) | `validateArgs()` enforces `type`, `required`, `properties`, `additionalProperties`, `dependentRequired`, `enum`, `const`, `anyOf`, `oneOf`, `not`, `minLength`, `maxLength`, `pattern` (timeout-bounded), `minimum`, `maximum`, `exclusiveMinimum`, `exclusiveMaximum`, `multipleOf`, `items`, `minItems`, `maxItems`, `uniqueItems`. Keywords `$ref`, `if`/`then`/`else`, and `format` are not evaluated. | `lib/guard.js` |
 | Prove what was authorized and called | **Yes** (with receipt key) | Signed, hash-chained Ed25519 receipts bind contract, args, and result. | `lib/receipts.js` |
 | Detect receipt chain tampering | **Yes** | `verifyReceiptChain` recomputes each receipt's digest and checks parentReceipt links. | `lib/receipts.js` |
 | Detect manifest tampering | **Yes** | `verifyManifest` recomputes `manifestDigest`, `toolsetDigest`, and `serverDigest`. | `lib/provenance.js` |
@@ -91,7 +86,7 @@ static identity implies runtime honesty, which it does not.
 
 | Internal state | Trust level | Human meaning |
 |---|---|---|
-| PINNED | TRUSTED | pinned, verified, calls allowed |
+| PINNED | TRUSTED | pin matches, calls still subject to policy |
 | OBSERVED | OBSERVED | seen but not pinned; calls denied |
 | SUSPECT | OBSERVED | something looks off; calls denied |
 | UNKNOWN | OBSERVED | never seen; calls denied |
@@ -105,20 +100,27 @@ for display/API consumers.
 
 ### Signed manifests (publisher provenance)
 
-Signed manifests (`lib/provenance.js`) carry `issuedAt` and `expiresAt`.
-`verifyManifest` rejects an expired manifest, preventing a five-year-old
-signature from being treated as current.
+New signed manifests expire after 90 days by default. Explicitly nonexpiring
+manifests have no time limit. `verifyManifest` checks integrity and freshness
+and reports `trusted` only when those checks pass and the signer matches an
+independent anchor. Maintain the trusted key set when a key is revoked.
 
-```text
-Valid signature + not expired + not revoked = trusted.
-Any failure = not trusted.
-```
+The CLI exits 1 for a valid self-asserted signature under normal verification.
+`--signature-only` can return success for that signature while `trusted`
+remains false. See the [4.x migration guide](RELEASE-4.md).
 
 ### Proxy manifests (call-time enforcement)
 
 Proxy manifests (`lib/manifest.js`, produced by `gen-manifest`) carry
-`createdAt` and `expiresAt`. `checkCall` rejects calls when expired. Default
-expiry is 90 days. This re-runs the danger detector when regenerated.
+`createdAt`, `expiresAt`, and an unkeyed SHA-256 `manifestHash` (`v3-policy`)
+covering `expiresAt`, embedded `inputSchema`, allow/deny decisions,
+`requiredScopes`, and contract digests. `manifestHash` detects accidental
+edits or stale writes; because it is unkeyed, it does not protect against an
+attacker with write access to the local manifest file (protect manifest files
+with OS permissions). `checkCall` rejects calls when expired or when
+`expiresAt` is invalid. Default expiry is 90 days. `4.0.1` (`v2-policy`)
+manifests remain accepted on upgrade when `expiresAt` and embedded
+`inputSchema` validate; running `renew` upgrades them to `v3-policy`.
 
 ## Per-agent auth scopes
 

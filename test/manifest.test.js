@@ -156,7 +156,7 @@ test("manifestHash changes on allow/deny and full-contract drift (annotations, o
   // flip the decision
   const denied = buildManifest(base);
   denied.tools[0].allowed = !denied.tools[0].allowed;
-  denied.manifestHash = computeManifestHash(denied.tools);
+  denied.manifestHash = computeManifestHash(denied.tools, denied.expiresAt ?? null);
   assert.notEqual(m1.manifestHash, denied.manifestHash);
   // contract drift beyond inputSchema (annotations/execution/outputSchema) moves the hash
   const drifted = [{ ...base[0], annotations: { readOnlyHint: true, destructiveHint: true } }];
@@ -168,9 +168,9 @@ test("manifestHash changes on allow/deny and full-contract drift (annotations, o
   assert.notEqual(m1.manifestHash, m3.manifestHash);
 });
 
-test("manifestHashStatus: v2-policy ok, legacy hash accepted, tamper detected", () => {
+test("manifestHashStatus: v3-policy ok, v2/legacy hash accepted, tamper detected", () => {
   const m = buildManifest([{ name: "t", inputSchema: { type: "object" } }], null, null, null, 90, { t: ["a:b"] });
-  assert.deepEqual(manifestHashStatus(m).format, "v2-policy");
+  assert.deepEqual(manifestHashStatus(m).format, "v3-policy");
   // legacy format (name:schemaHash:allowed) still verifies as legacy
   const legacy = buildManifest([{ name: "t", inputSchema: { type: "object" } }]);
   legacy.manifestHash = hash(legacy.tools.map((e) => `${e.name}:${e.schemaHash}:${e.allowed}`));

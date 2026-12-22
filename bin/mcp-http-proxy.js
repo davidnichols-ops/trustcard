@@ -375,6 +375,19 @@ async function handleRequest(req, res) {
   }
   if (rpcMsg.method === "tools/call" && rpcMsg.id != null) {
     const toolName = rpcMsg.params?.name;
+    if (typeof toolName !== "string" || !toolName) {
+      log("BLOCKED tools/call: params.name must be a non-empty string");
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({
+        jsonrpc: "2.0",
+        id: rpcMsg.id,
+        error: {
+          code: -32602,
+          message: "mcp-http-proxy: tools/call requires a non-empty string params.name",
+        },
+      }));
+      return;
+    }
 
     // Extract and validate auth token if auth-secret is configured.
     if (tokenValidator) {

@@ -8,7 +8,7 @@ Run the bundled audit-log server, check its identity, and watch a proxy refuse a
 
 ```bash
 cd "$(mktemp -d)"
-npm install --ignore-scripts --no-save mcp-trustcard@4.0.1
+npm install --ignore-scripts --no-save mcp-trustcard@4.0.2
 ```
 
 Keep using the same terminal. These settings put the demo tools on your path and keep demo pins and logs separate from your own.
